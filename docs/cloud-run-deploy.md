@@ -68,7 +68,7 @@ https://miniapp.line.me/YOUR_LIFF_ID/groups/demo/invite
 ## Search URLs
 
 The public search origin is `https://waritomo-a5cm7qenuq-an.a.run.app`,
-which is already verified in Search Console. HTML canonical links, `robots.txt`
+which is the Search Console URL-prefix property. HTML canonical links, `robots.txt`
 and `sitemap.xml` all use this origin. `/service-overview` is the landing page
 for public service information and advertising.
 
@@ -82,6 +82,15 @@ to `https://miniapp.line.me/2010522907-PfrCcL2F`. Query parameters are not
 forwarded. LINE provides the device-specific launch or QR guidance.
 These entry URLs are excluded from the sitemap; `/service-overview` remains
 the search landing page and is served as HTML without LINE Login.
+
+Search Console ownership must use the dedicated HTML verification file,
+`/googlea439f1bb2b1898c7.html`, downloaded for the existing owner account.
+Keep this file deployed and reachable with HTTP 200 without authentication or
+redirects. The old verification meta tag on the app shell cannot maintain
+ownership on the search host because its root now redirects to LINE.
+After deployment, verify ownership in Search Console and inspect
+`/service-overview` before requesting indexing. Ownership verification restores
+Search Console access; it does not itself register pages in Google's index.
 
 `PUBLIC_BASE_URL` continues to identify the LINE mini app endpoint on
 `https://waritomo-46929413374.asia-northeast1.run.app`. Its root and

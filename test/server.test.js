@@ -158,6 +158,16 @@ test("the public root opens the MINI App without forwarding query parameters", a
   }
 });
 
+test("Search Console ownership verification stays reachable without the MINI App redirect", async () => {
+  for (const method of ["GET", "HEAD"]) {
+    const response = await requestOnHost("/googlea439f1bb2b1898c7.html", "waritomo-a5cm7qenuq-an.a.run.app", method);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.location, undefined);
+    assert.match(response.headers["content-type"], /text\/html/);
+    assert.equal(response.body, method === "HEAD" ? "" : "google-site-verification: googlea439f1bb2b1898c7.html");
+  }
+});
+
 test("the public entry redirect leaves group links, APIs and the LIFF endpoint usable", async () => {
   for (const path of ["/", "/index.html", "/groups/grp_1", "/groups/grp_1/invite?token=test", "/api/config"]) {
     const response = await requestOnHost(path, "waritomo-46929413374.asia-northeast1.run.app");
