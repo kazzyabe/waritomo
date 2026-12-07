@@ -1367,6 +1367,10 @@
         gap: 8px;
       }
 
+      .share-prompt-actions [data-action="copy-invite"] {
+        grid-column: 1 / -1;
+      }
+
       .sentence {
         display: grid;
         gap: 14px;
@@ -1684,6 +1688,7 @@
           <div class="share-prompt-actions">
             <button class="button" type="button" data-action="share-invite">メンバーを招待</button>
             <button class="button subtle" type="button" data-action="dismiss-share-prompt">あとで</button>
+            <button id="copy-invite-prompt" class="button subtle" type="button" data-action="copy-invite" hidden>招待文をコピー</button>
           </div>
         </div>
 
@@ -1962,6 +1967,7 @@
         detailView: document.getElementById("detail-view"),
         detailTabPanel: document.getElementById("detail-tab-panel"),
         sharePrompt: document.getElementById("share-prompt"),
+        copyInvitePrompt: document.getElementById("copy-invite-prompt"),
         groupName: document.getElementById("group-name"),
         groupStatus: document.getElementById("group-status"),
         totalAmount: document.getElementById("total-amount"),
@@ -2521,6 +2527,7 @@
           Boolean(state.activeGroupId) &&
           sharePromptGroupId === state.activeGroupId
         );
+        elements.copyInvitePrompt.hidden = elements.sharePrompt.hidden || !canUseInvitePicker();
       }
 
       function dismissSharePrompt() {
@@ -2989,6 +2996,7 @@
 
       function renderMembersView() {
         const completed = isCurrentGroupCompleted();
+        const canShareInLine = canUseInvitePicker();
         const memberNameDraft = document.getElementById("member-name")?.value ?? "";
         const memberNameFocused = document.activeElement?.id === "member-name";
 
@@ -3068,7 +3076,8 @@
             </div>
             <div class="sheet-body">
               <button class="button secondary" type="button" data-action="share-invite">メンバーを招待</button>
-              <p class="hint">LINEのトークを選んで招待を送ります。LINEの外で開いている場合は、招待メッセージがコピーされます。</p>
+              ${canShareInLine ? '<button class="button subtle" type="button" data-action="copy-invite">招待文をコピー</button>' : ""}
+              <p class="hint">${canShareInLine ? "LINEで送信先を選ぶか、招待文をコピーしてトークに貼り付けられます。" : "招待文をコピーして、送りたいトークに貼り付けられます。"}</p>
             </div>
           </div>
           <div class="section">
@@ -3637,13 +3646,13 @@
         showToast("メンバー紐づけを解除しました");
       }
 
-      async function inviteLink() {
-        if (!state.activeGroupId) return config.line?.miniAppBaseUrl || location.href;
+      function inviteLink() {
+        // Keep link creation synchronous so copying retains the tap's activation in WebKit.
+        const baseUrl = config.line?.miniAppBaseUrl;
+        if (!baseUrl) return location.href;
+        if (!state.activeGroupId) return baseUrl;
         const token = state.inviteToken ? `?token=${encodeURIComponent(state.inviteToken)}` : "";
-        const path = `/groups/${encodeURIComponent(state.activeGroupId)}/invite${token}`;
-        const response = await fetch(`/api/permanent-link?path=${encodeURIComponent(path)}`);
-        const data = await response.json();
-        return data.permanentLink || data.endpointUrl || location.href;
+        return `${baseUrl}/groups/${encodeURIComponent(state.activeGroupId)}/invite${token}`;
       }
 
       function settlementFlexRow(item) {
@@ -3761,7 +3770,7 @@
       }
 
       async function shareSettlement() {
-        const link = await inviteLink();
+        const link = inviteLink();
         const text = settlementText(link);
 
         if (window.liff?.isInClient?.() && window.liff?.isApiAvailable?.("shareTargetPicker")) {
@@ -3785,7 +3794,7 @@
         const item = (settlement.items ?? []).find((candidate) => settlementItemKey(candidate) === key);
         if (!item) return;
 
-        const link = await inviteLink();
+        const link = inviteLink();
         const text = paymentRequestText(item, link);
         if (window.liff?.isInClient?.() && window.liff?.isApiAvailable?.("shareTargetPicker")) {
           await liff.shareTargetPicker([{ type: "text", text }]);
@@ -3901,16 +3910,21 @@
         ].join("\n");
       }
 
-      async function shareInvite() {
-        const link = await inviteLink();
+      function canUseInvitePicker() {
+        return liffInitialized && Boolean(lineClient?.isApiAvailable?.("shareTargetPicker"));
+      }
+
+      async function shareInvite({ copyOnly } = {}) {
+        const link = inviteLink();
         const text = inviteText(link);
 
-        if (window.liff?.isInClient?.() && window.liff?.isApiAvailable?.("shareTargetPicker")) {
+        if (!copyOnly && canUseInvitePicker()) {
           // altText is the plain-text fallback/notification preview LINE shows;
           // contents is the actual Flex bubble rendered in the chat.
-          await liff.shareTargetPicker([
+          const result = await lineClient.shareTargetPicker([
             { type: "flex", altText: flexAltText(text), contents: buildInviteFlexBubble(link) },
           ]);
+          if (!result) return;
           trackEvent("invite_shared", { method: "share_target_picker" });
           showToast("LINEで招待を送りました");
         } else {
@@ -4431,8 +4445,11 @@
         if (action === "edit-group-name") openEditGroupSheet();
         if (action === "link-me") focusMemberLinking();
         if (action === "dismiss-share-prompt") dismissSharePrompt();
-        if (action === "share-invite") {
-          await runExclusive("share-invite", null, shareInvite).catch(() => showToast("招待を送れませんでした"));
+        if (action === "share-invite" || action === "copy-invite") {
+          const copyOnly = action === "copy-invite";
+          await runExclusive("share-invite", null, () => shareInvite({ copyOnly })).catch(() => {
+            showToast(copyOnly ? "招待文をコピーできませんでした" : "招待を送れませんでした");
+          });
         }
         if (action === "join-invite") {
           await runExclusive("join-invite", null, joinInvite).catch((error) => showToast(error.message));
