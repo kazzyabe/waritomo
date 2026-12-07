@@ -2229,6 +2229,13 @@
         };
       }
 
+      function clearInviteRoute() {
+        inviteContext = null;
+        invitePreview = null;
+        // Keep the launch URL if LIFF could not consume its parameters.
+        if (liffInitialized || !config.line.liffId) history.replaceState(null, "", "/");
+      }
+
       function groupTimestamp(group) {
         const time = Date.parse(group?.updatedAt || group?.createdAt || "");
         return Number.isFinite(time) ? time : 0;
@@ -2432,7 +2439,7 @@
         after?.();
       }
 
-      async function loadRemoteState() {
+      async function loadRemoteState({ openJoinedInvite = false } = {}) {
         if (config.storage?.mode !== "database") return false;
 
         const data = await apiJson("/api/groups");
@@ -2449,9 +2456,16 @@
           return true;
         }
 
-        const selectedGroup = data.groups.find((group) => group.id === state.activeGroupId) ?? data.groups[0];
+        // Only the authenticated list can tell us whether this user already has access.
+        const joinedInvite = openJoinedInvite && inviteContext
+          ? data.groups.find((group) => group.id === inviteContext.groupId)
+          : null;
+        const selectedGroup = joinedInvite
+          ?? data.groups.find((group) => group.id === state.activeGroupId)
+          ?? data.groups[0];
         const group = await apiJson(`/api/groups/${encodeURIComponent(selectedGroup.id)}`);
-        applyRemoteGroup(group, data.groups, { openDetail: false });
+        if (joinedInvite) clearInviteRoute();
+        applyRemoteGroup(group, data.groups, { openDetail: Boolean(joinedInvite) });
         await refreshSettlement();
         showToast("クラウド保存に接続しました");
         return true;
@@ -3996,9 +4010,7 @@
           method: "POST",
           body: JSON.stringify(payload),
         });
-        inviteContext = null;
-        invitePreview = null;
-        history.replaceState(null, "", "/");
+        clearInviteRoute();
         applyRemoteGroup(group, state.groups, { touch: true, openDetail: true });
         await refreshSettlement();
         trackEvent("invite_joined", { member_count: state.members.length });
@@ -4216,6 +4228,17 @@
         }
       }
 
+      async function loadInitialRemoteState() {
+        try {
+          await loadRemoteState({ openJoinedInvite: true });
+        } catch {
+          markAppUnavailable("storage");
+          cloudStorageNotice = unavailableMessage();
+          state = emptyRemoteState([]);
+          render();
+        }
+      }
+
       async function initializeMiniApp() {
         config = await fetch("/api/config").then((response) => response.json());
         initializeAnalytics();
@@ -4241,12 +4264,7 @@
             return;
           }
 
-          await loadRemoteState().catch(() => {
-            markAppUnavailable("storage");
-            cloudStorageNotice = unavailableMessage();
-            state = emptyRemoteState([]);
-            render();
-          });
+          await loadInitialRemoteState();
           return;
         }
 
@@ -4263,12 +4281,7 @@
             return;
           }
 
-          await loadRemoteState().catch(() => {
-            markAppUnavailable("storage");
-            cloudStorageNotice = unavailableMessage();
-            state = emptyRemoteState([]);
-            render();
-          });
+          await loadInitialRemoteState();
           return;
         }
 
@@ -4291,12 +4304,7 @@
           // wrong thing. An existing cookie still works, so try that first.
           currentUserAuthenticated = Boolean(session?.authenticated);
           if (currentUserAuthenticated) {
-            await loadRemoteState().catch(() => {
-              markAppUnavailable("storage");
-              cloudStorageNotice = unavailableMessage();
-              state = emptyRemoteState([]);
-              render();
-            });
+            await loadInitialRemoteState();
             return;
           }
 
@@ -4335,12 +4343,7 @@
           }
 
           render();
-          await loadRemoteState().catch(() => {
-            markAppUnavailable("storage");
-            cloudStorageNotice = unavailableMessage();
-            state = emptyRemoteState([]);
-            render();
-          });
+          await loadInitialRemoteState();
           return;
         }
 
@@ -4355,12 +4358,7 @@
           return;
         }
 
-        await loadRemoteState().catch(() => {
-          markAppUnavailable("storage");
-          cloudStorageNotice = unavailableMessage();
-          state = emptyRemoteState([]);
-          render();
-        });
+        await loadInitialRemoteState();
       }
 
       elements.balancesView.addEventListener("click", (event) => {
