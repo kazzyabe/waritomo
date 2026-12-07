@@ -125,6 +125,17 @@
         font-size: 13px;
       }
 
+      .startup-loading .startup-reopen-guide {
+        margin-top: 8px;
+        padding: 12px 16px;
+        border: 1px solid var(--line-border);
+        border-radius: var(--radius-sm);
+        background: var(--line-tint);
+        color: var(--ink);
+        font-size: 14px;
+        line-height: 1.6;
+      }
+
       .startup-spinner {
         width: 28px;
         height: 28px;
@@ -487,6 +498,7 @@
         position: fixed;
         inset: 0;
         z-index: 35;
+        overflow-y: auto;
         padding: calc(max(env(safe-area-inset-top), 10px) + 54px) 16px 16px;
         background: rgba(22, 33, 38, 0.2);
       }
@@ -1226,6 +1238,26 @@
         padding: 20px 16px;
       }
 
+      .favorite-dialog {
+        inset: auto 0 max(env(safe-area-inset-bottom), 16px);
+        width: min(calc(100% - 32px), 448px);
+        padding: 0;
+        color: var(--ink);
+      }
+
+      .favorite-dialog::backdrop {
+        background: rgba(19, 31, 37, 0.4);
+      }
+
+      .favorite-dialog[open] ~ .toast {
+        visibility: hidden;
+      }
+
+      .favorite-dialog p {
+        margin: 0;
+        line-height: 1.6;
+      }
+
       .interstitial-ad {
         position: fixed;
         inset: 0;
@@ -1523,7 +1555,12 @@
       <img src="/waritomo-icon-130.png" width="80" height="80" alt="" />
       <h1>ワリトモ</h1>
       <span class="startup-spinner" aria-hidden="true"></span>
-      <p>データを読み込んでいます…</p>
+      <p>ワリトモを起動しています…</p>
+      <p class="startup-reopen-guide">
+        次回はLINEの<strong>「ミニアプリ」タブ</strong>へ。<br />
+        「履歴」や「お気に入り」から<br />
+        ワリトモを開けます。
+      </p>
     </div>
     <main id="app-shell" class="app-shell" aria-busy="true" hidden inert>
       <header class="topbar">
@@ -1568,6 +1605,7 @@
             <a class="app-menu-link" href="/privacy">プライバシーポリシー</a>
             <a class="app-menu-link" href="/terms">利用規約</a>
             <a class="app-menu-link" href="/support">サポート・お問い合わせ</a>
+            <button id="close-mini-app" class="app-menu-link" type="button" hidden>ワリトモを閉じる</button>
           </nav>
           <div class="app-menu-info" aria-label="運営情報">
             <div class="app-menu-info-row">
@@ -1796,6 +1834,18 @@
       </div>
     </div>
 
+    <dialog id="favorite-dialog" class="sheet-panel favorite-dialog" aria-labelledby="favorite-dialog-title" aria-describedby="favorite-dialog-description favorite-dialog-steps">
+      <div class="sheet-head">
+        <h2 id="favorite-dialog-title">お気に入りに追加</h2>
+      </div>
+      <form class="sheet-body" method="dialog">
+        <p id="favorite-dialog-description">次回はLINEの「ミニアプリ」タブからすぐに開けます。</p>
+        <p id="favorite-dialog-steps"></p>
+        <button class="button secondary" type="submit" autofocus>アプリに戻る</button>
+        <button id="confirm-close-mini-app" class="button subtle" type="button">そのまま閉じる</button>
+      </form>
+    </dialog>
+
     <div id="toast" class="toast" role="status" hidden></div>
     <div id="expense-interstitial-ad" class="interstitial-ad" role="dialog" aria-modal="true" aria-label="広告" hidden>
       <div class="interstitial-shell">
@@ -1812,6 +1862,11 @@
     <script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
     <script type="module">
       import { runStartup, requestStartupFriendship } from "/startup.js?v=2";
+
+      const loadingStartedAt = performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? performance.now();
+      const reopenGuideDurationMs = 5000;
+      const reopenGuideSeenKey = "waritomo:reopen-guide-seen";
+      const lineClient = window.liff?.isInClient?.() ? window.liff : null;
 
       // Mirrors --tone-0..5 in the stylesheet. Sent to the API so stored rows
       // stay meaningful; the UI never reads it back (see memberTone).
@@ -1856,6 +1911,7 @@
       let currentUserAuthenticated = false;
       let settlementRequestId = 0;
       let toastTimer;
+      let startupToast = "";
       let editingExpenseId = "";
       // Set only while the confirm sheet is open; calling it settles that sheet.
       let pendingConfirmation = null;
@@ -1899,6 +1955,7 @@
       });
 
       const elements = {
+        loadingScreen: document.getElementById("startup-loading"),
         homeButton: document.getElementById("home-button"),
         homeView: document.getElementById("home-view"),
         homeAd: document.getElementById("home-ad"),
@@ -1921,6 +1978,10 @@
         groupPicker: document.getElementById("group-picker"),
         menuButton: document.getElementById("menu-button"),
         appMenu: document.getElementById("app-menu"),
+        closeMiniAppButton: document.getElementById("close-mini-app"),
+        favoriteDialog: document.getElementById("favorite-dialog"),
+        favoriteDialogSteps: document.getElementById("favorite-dialog-steps"),
+        confirmCloseMiniApp: document.getElementById("confirm-close-mini-app"),
         sheet: document.getElementById("expense-sheet"),
         groupSheet: document.getElementById("group-sheet"),
         editGroupSheet: document.getElementById("edit-group-sheet"),
@@ -1977,6 +2038,33 @@
       function closeAppMenu() {
         elements.appMenu.hidden = true;
         elements.menuButton.setAttribute("aria-expanded", "false");
+      }
+
+      function closeMiniApp() {
+        try {
+          lineClient.closeWindow();
+        } catch {
+          showToast("画面右上のLINEの閉じるボタンから閉じてください");
+        }
+      }
+
+      function requestMiniAppClose() {
+        closeAppMenu();
+        elements.menuButton.focus();
+
+        const [major, minor] = (lineClient.getLineVersion() ?? "").split(".").map(Number);
+        // LINE added Favorites in 15.18.0 and moved it to the header menu in 26.7.0.
+        const supportsFavorites = major > 15 || (major === 15 && minor >= 18);
+        if (!supportsFavorites || typeof elements.favoriteDialog.showModal !== "function") {
+          closeMiniApp();
+          return;
+        }
+
+        const hasDropdownMenu = major > 26 || (major === 26 && minor >= 7);
+        elements.favoriteDialogSteps.textContent = hasDropdownMenu
+          ? "画面最上部のLINEメニューで「お気に入り」を選んでください。"
+          : "画面最上部のLINEメニューを開き、「オプション」から「お気に入り」を選んでください。";
+        elements.favoriteDialog.showModal();
       }
 
       function normalizeMemberLinks(members, options = {}) {
@@ -4029,6 +4117,11 @@
       }
 
       function showToast(message) {
+        if (!elements.loadingScreen.hidden) {
+          startupToast = message;
+          return;
+        }
+
         clearTimeout(toastTimer);
         elements.toast.textContent = message;
         elements.toast.hidden = false;
@@ -4091,6 +4184,21 @@
           if (error.retryable === false) throw error;
           await new Promise((resolve) => setTimeout(resolve, 600));
           return authenticateWithLine();
+        }
+      }
+
+      async function holdReopenGuideOnFirstLaunch() {
+        if (!lineClient || !liffInitialized || !currentUserAuthenticated || appUnavailable) return;
+
+        try {
+          if (localStorage.getItem(reopenGuideSeenKey)) return;
+          const remainingMs = reopenGuideDurationMs - (performance.now() - loadingStartedAt);
+          if (remainingMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, remainingMs));
+          }
+          localStorage.setItem(reopenGuideSeenKey, "1");
+        } catch {
+          // Storage can be disabled in the webview.
         }
       }
 
@@ -4349,6 +4457,14 @@
       elements.appMenu.addEventListener("click", (event) => {
         if (event.target === elements.appMenu || event.target.closest("[data-close-menu]")) closeAppMenu();
       });
+      if (typeof lineClient?.closeWindow === "function") {
+        elements.closeMiniAppButton.hidden = false;
+        elements.closeMiniAppButton.addEventListener("click", requestMiniAppClose);
+        elements.confirmCloseMiniApp.addEventListener("click", () => {
+          elements.favoriteDialog.close();
+          closeMiniApp();
+        });
+      }
       elements.groupPicker.addEventListener("change", (event) => {
         switchGroup(event.target.value).catch((error) => showToast(error.message));
       });
@@ -4458,7 +4574,7 @@
       });
 
       document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !elements.favoriteDialog.open) {
           closeExpenseInterstitialAd();
           closeAllSheets();
           closeAppMenu();
@@ -4469,8 +4585,11 @@
       refreshSettlement();
       void runStartup({
         app: document.getElementById("app-shell"),
-        loadingScreen: document.getElementById("startup-loading"),
-        initialize: initializeMiniApp,
+        loadingScreen: elements.loadingScreen,
+        initialize: async () => {
+          await initializeMiniApp();
+          await holdReopenGuideOnFirstLaunch();
+        },
         onError: () => {
           markAppUnavailable("storage");
           cloudStorageNotice = unavailableMessage();
@@ -4478,6 +4597,7 @@
           render();
         },
         afterReady: () => {
+          if (startupToast) showToast(startupToast);
           if (!liffInitialized || !currentUserAuthenticated || appUnavailable) return;
           void requestStartupFriendship(window.liff).then((result) => {
             trackEvent("friendship_prompt", { result });
