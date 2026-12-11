@@ -244,6 +244,7 @@
       }
 
       .home-view,
+      .invite-view,
       .detail-view {
         display: grid;
         gap: 12px;
@@ -1616,6 +1617,7 @@
       </div>
 
       <section id="home-view" class="home-view"></section>
+      <section id="invite-view" class="invite-view" aria-label="グループへの招待" hidden></section>
       <!-- No visible label here: this sits in its own section below the group
            list with nothing after it, so there is nothing to mistake it for.
            The one inside the expense list keeps its label — that one is dealt
@@ -1864,8 +1866,7 @@
       import { runStartup, requestStartupFriendship } from "/startup.js?v=2";
 
       const loadingStartedAt = getLoadingStartTime();
-      const reopenGuideDurationMs = 10000;
-      const reopenGuideSeenKey = "waritomo:reopen-guide-seen";
+      const loadingScreenDurationMs = 5000;
       const lineClient = window.liff?.isInClient?.() ? window.liff : null;
 
       // Mirrors --tone-0..5 in the stylesheet. Sent to the API so stored rows
@@ -1928,6 +1929,7 @@
       let appUnavailableReason = "storage";
       let inviteContext = parseInviteRoute();
       let invitePreview = null;
+      let invitePreviewError = "";
       let lineContext = null;
       let canSendToCurrentChat = false;
       let newGroupMemberNames = [];
@@ -1957,6 +1959,7 @@
         loadingScreen: document.getElementById("startup-loading"),
         homeButton: document.getElementById("home-button"),
         homeView: document.getElementById("home-view"),
+        inviteView: document.getElementById("invite-view"),
         homeAd: document.getElementById("home-ad"),
         detailView: document.getElementById("detail-view"),
         detailTabPanel: document.getElementById("detail-tab-panel"),
@@ -2017,13 +2020,14 @@
         expenseInterstitialAd: document.getElementById("expense-interstitial-ad"),
         toast: document.getElementById("toast"),
       };
-      let currentScreen = "home";
+      let currentScreen = inviteContext ? "invite" : "home";
 
       function saveState(options = {}) {
         syncActiveGroup(options);
       }
 
       function goHome() {
+        if (inviteContext) clearInviteRoute();
         syncActiveGroup();
         currentScreen = "home";
         render();
@@ -2227,6 +2231,7 @@
       function clearInviteRoute() {
         inviteContext = null;
         invitePreview = null;
+        invitePreviewError = "";
         // Keep the launch URL if LIFF could not consume its parameters.
         if (liffInitialized || !config.line.liffId) history.replaceState(null, "", "/");
       }
@@ -2371,11 +2376,14 @@
       }
 
       async function loadInvitePreview() {
-        if (!inviteContext || config.storage?.mode !== "database") return;
-        invitePreview = await apiJson(
-          `/api/invites/${encodeURIComponent(inviteContext.groupId)}?token=${encodeURIComponent(inviteContext.token)}`,
-        );
-        render();
+        if (!inviteContext) return;
+        try {
+          invitePreview = await apiJson(
+            `/api/invites/${encodeURIComponent(inviteContext.groupId)}?token=${encodeURIComponent(inviteContext.token)}`,
+          );
+        } catch (error) {
+          invitePreviewError = error.message || "招待リンクを確認できませんでした";
+        }
       }
 
       function normalizeRemoteGroup(group, groupSummaries = state.groups, options = {}) {
@@ -2438,25 +2446,24 @@
         appUnavailable = false;
         cloudStorageNotice = "";
 
-        if (!data.groups?.length) {
-          state = emptyRemoteState([]);
-          currentScreen = "home";
+        const groups = data.groups ?? [];
+        // Only the authenticated list can tell us whether this user already has access.
+        const openingInvite = openJoinedInvite && inviteContext;
+        const joinedInvite = openingInvite ? groups.find((group) => group.id === inviteContext.groupId) : null;
+        if (!groups.length || (openingInvite && !joinedInvite)) {
+          state = emptyRemoteState(groups);
           settlement = { balances: {}, items: [], baseCurrencyCode: "JPY", confirmations: [] };
           render();
           showToast("クラウド保存に接続しました");
           return true;
         }
 
-        // Only the authenticated list can tell us whether this user already has access.
-        const joinedInvite = openJoinedInvite && inviteContext
-          ? data.groups.find((group) => group.id === inviteContext.groupId)
-          : null;
         const selectedGroup = joinedInvite
-          ?? data.groups.find((group) => group.id === state.activeGroupId)
-          ?? data.groups[0];
+          ?? groups.find((group) => group.id === state.activeGroupId)
+          ?? groups[0];
         const group = await apiJson(`/api/groups/${encodeURIComponent(selectedGroup.id)}`);
         if (joinedInvite) clearInviteRoute();
-        applyRemoteGroup(group, data.groups, { openDetail: Boolean(joinedInvite) });
+        applyRemoteGroup(group, groups, { openDetail: Boolean(joinedInvite) });
         await refreshSettlement();
         showToast("クラウド保存に接続しました");
         return true;
@@ -2502,13 +2509,15 @@
       }
 
       function render() {
-        if (!state.activeGroupId) currentScreen = "home";
+        if (currentScreen === "detail" && !state.activeGroupId) currentScreen = "home";
         const completed = isCurrentGroupCompleted();
         elements.homeView.hidden = currentScreen !== "home";
+        elements.inviteView.hidden = currentScreen !== "invite";
         elements.homeAd.hidden = currentScreen !== "home";
         elements.detailView.hidden = currentScreen !== "detail";
         elements.homeButton.hidden = currentScreen === "home";
         renderHomeView();
+        if (currentScreen === "invite") renderInviteView();
         elements.groupName.textContent = state.groupName;
         elements.groupStatus.hidden = !completed;
         elements.totalAmount.textContent = yen(totalExpenses());
@@ -2525,21 +2534,22 @@
         renderExpenseFormOptions(currentExpenseFormSelection());
       }
 
-      function renderHomeView() {
-        const groups = sortGroupSummaries(state.groups);
-        const totalAmountAcrossGroups = groups.reduce((sum, group) => sum + Number(group.totalAmount || 0), 0);
-        const totalExpenseCount = groups.reduce((sum, group) => sum + Number(group.expenseCount || 0), 0);
-        const creationDisabled = appUnavailable ? "disabled" : "";
+      function renderCloudNotice() {
+        if (!cloudStorageNotice) return "";
         const noticeDetail = appUnavailableReason === "signin"
           ? "ログインし直すまで、グループの表示や作成はできません。"
           : "データの表示・作成・編集は一時的に利用できません。";
         const noticeAction = appUnavailableReason === "signin" && canRestartLineLogin()
           ? `<button class="button subtle" type="button" data-action="restart-line-login">LINEログインをやり直す</button>`
           : "";
-        const notice = cloudStorageNotice
-          ? `<div class="notice"><strong>${escapeHtml(cloudStorageNotice)}</strong><span>${escapeHtml(noticeDetail)}</span>${noticeAction}</div>`
-          : "";
-        const invitePanel = inviteContext ? renderInvitePanel() : "";
+        return `<div class="notice"><strong>${escapeHtml(cloudStorageNotice)}</strong><span>${escapeHtml(noticeDetail)}</span>${noticeAction}</div>`;
+      }
+
+      function renderHomeView() {
+        const groups = sortGroupSummaries(state.groups);
+        const totalAmountAcrossGroups = groups.reduce((sum, group) => sum + Number(group.totalAmount || 0), 0);
+        const totalExpenseCount = groups.reduce((sum, group) => sum + Number(group.expenseCount || 0), 0);
+        const creationDisabled = appUnavailable ? "disabled" : "";
         const rows = groups
           .map(
             (group) => `
@@ -2561,8 +2571,7 @@
           .join("");
 
         elements.homeView.innerHTML = `
-          ${notice}
-          ${invitePanel}
+          ${renderCloudNotice()}
           <section class="home-hero" aria-labelledby="home-title">
             <div class="home-hero-head">
               <div class="group-title">
@@ -2599,6 +2608,12 @@
               }
             </div>
           </section>`;
+      }
+
+      function renderInviteView() {
+        const preview = invitePreview ? renderInvitePanel() : "";
+        const error = invitePreviewError ? `<p class="notice" role="alert">${escapeHtml(invitePreviewError)}</p>` : "";
+        elements.inviteView.innerHTML = `${renderCloudNotice()}${error}${preview}`;
       }
 
       function renderInvitePanel() {
@@ -4215,19 +4230,11 @@
         });
       }
 
-      async function holdReopenGuideOnFirstLaunch() {
-        if (!lineClient || !liffInitialized || !currentUserAuthenticated || appUnavailable) return;
-
-        try {
-          if (localStorage.getItem(reopenGuideSeenKey)) return;
-          const paintedAt = await loadingStartedAt;
-          const remainingMs = reopenGuideDurationMs - (performance.now() - paintedAt);
-          if (remainingMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, remainingMs));
-          }
-          localStorage.setItem(reopenGuideSeenKey, "1");
-        } catch {
-          // Storage can be disabled in the webview.
+      async function holdLoadingScreen() {
+        const paintedAt = await loadingStartedAt;
+        const remainingMs = loadingScreenDurationMs - (performance.now() - paintedAt);
+        if (remainingMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, remainingMs));
         }
       }
 
@@ -4242,83 +4249,37 @@
         }
       }
 
+      async function initializeLiff() {
+        if (!config.line.liffId || !window.liff) return;
+        try {
+          await liff.init({ liffId: config.line.liffId });
+          liffInitialized = true;
+        } catch (error) {
+          console.error("liff.init failed", error);
+        }
+      }
+
       async function initializeMiniApp() {
         config = await fetch("/api/config").then((response) => response.json());
         initializeAnalytics();
         const session = await refreshSession().catch(() => null);
         currentUserAuthenticated = Boolean(session?.authenticated);
         const storageAvailable = await checkStorageStatus();
-        trackInitialPageView();
-        if (!storageAvailable) return;
+        await initializeLiff();
 
-        await loadInvitePreview().catch((error) => {
-          cloudStorageNotice = error.message || "招待リンクを確認できませんでした";
-          render();
-        });
-
-        if (!config.line.liffId) {
-          // Without a LIFF id there is no way to sign in here, so an
-          // unauthenticated visitor is a sign-in problem, not a storage one.
-          if (!session?.authenticated) {
-            markAppUnavailable("signin");
-            cloudStorageNotice = signInAgainMessage();
-            state = emptyRemoteState([]);
-            render();
-            return;
-          }
-
-          await loadInitialRemoteState();
-          return;
+        // LIFF restores the invite path and query during initialization.
+        if (liffInitialized) {
+          inviteContext = parseInviteRoute() ?? inviteContext;
+          if (inviteContext) currentScreen = "invite";
         }
-
-        if (!window.liff) {
-          // The LIFF SDK is a plain external script with no fallback, so a
-          // blocked or failed CDN load lands here. Without a session that is a
-          // sign-in problem, and saying nothing would leave the home screen
-          // fully enabled for writes that can only come back 401.
-          if (!session?.authenticated) {
-            markAppUnavailable("signin");
-            cloudStorageNotice = signInAgainMessage();
-            state = emptyRemoteState([]);
-            render();
-            return;
-          }
-
-          await loadInitialRemoteState();
-          return;
-        }
-
-        const liffReady = await liff
-          .init({ liffId: config.line.liffId })
-          .then(
-            () => {
-              liffInitialized = true;
-              return true;
-            },
-            (error) => {
-              console.error("liff.init failed", error);
-              return false;
-            },
-          );
-
-        if (!liffReady) {
-          // A blocked SDK, a rotated LIFF id, or a hiccup reaching LINE. None of
-          // those are storage, and saying so would have the user wait for the
-          // wrong thing. An existing cookie still works, so try that first.
-          currentUserAuthenticated = Boolean(session?.authenticated);
-          if (currentUserAuthenticated) {
-            await loadInitialRemoteState();
-            return;
-          }
-
-          markAppUnavailable("signin");
-          cloudStorageNotice = signInAgainMessage();
-          state = emptyRemoteState([]);
+        if (liffInitialized || !config.line.liffId) trackInitialPageView();
+        if (!storageAvailable) {
           render();
           return;
         }
+        await loadInvitePreview();
 
-        if (liff.isLoggedIn()) {
+        if (liffInitialized && liff.isLoggedIn()) {
           const profile = await liff.getProfile().catch(() => null);
           if (profile?.displayName) currentUserName = profile.displayName;
 
@@ -4329,31 +4290,11 @@
               return false;
             },
           );
-          // A cookie from an earlier visit is still a valid session, so a failed
-          // refresh alone is not a reason to sign the user out.
-          currentUserAuthenticated = reauthenticated || Boolean(session?.authenticated);
-
-          if (!currentUserAuthenticated) {
-            // Nothing that writes can succeed without a session, so the controls
-            // that write are disabled rather than left to fail at the API. The
-            // invite flow stays reachable because it checks authentication
-            // before availability, and it is what offers the login again.
-            markAppUnavailable("signin");
-            cloudStorageNotice = signInAgainMessage();
-            state = emptyRemoteState([]);
-            render();
-            return;
-          }
-
-          render();
-          await loadInitialRemoteState();
-          return;
+          // A valid app session still allows access after a failed LIFF refresh.
+          currentUserAuthenticated = reauthenticated || currentUserAuthenticated;
         }
 
-        // LIFF is up and the user is simply not signed in. Saying nothing here
-        // left the home screen fully enabled for someone whose every write can
-        // only come back 401.
-        if (!session?.authenticated) {
+        if (!currentUserAuthenticated) {
           markAppUnavailable("signin");
           cloudStorageNotice = signInAgainMessage();
           state = emptyRemoteState([]);
@@ -4614,10 +4555,7 @@
       void runStartup({
         app: document.getElementById("app-shell"),
         loadingScreen: elements.loadingScreen,
-        initialize: async () => {
-          await initializeMiniApp();
-          await holdReopenGuideOnFirstLaunch();
-        },
+        initialize: () => initializeMiniApp().finally(holdLoadingScreen),
         onError: () => {
           markAppUnavailable("storage");
           cloudStorageNotice = unavailableMessage();
