@@ -1238,15 +1238,32 @@
         padding: 20px 16px;
       }
 
+      .invite-dialog {
+        position: fixed;
+        inset: auto 0 0;
+        max-height: 50vh;
+        max-height: 50dvh;
+        padding: 0;
+        border-radius: var(--radius) var(--radius) 0 0;
+        color: var(--ink);
+        overscroll-behavior: contain;
+      }
+
+      .invite-dialog::backdrop,
+      .favorite-dialog::backdrop {
+        background: rgba(19, 31, 37, 0.4);
+      }
+
+      .invite-dialog .sheet-body {
+        gap: 12px;
+        padding-bottom: max(16px, env(safe-area-inset-bottom));
+      }
+
       .favorite-dialog {
         inset: auto 0 max(env(safe-area-inset-bottom), 16px);
         width: min(calc(100% - 32px), 448px);
         padding: 0;
         color: var(--ink);
-      }
-
-      .favorite-dialog::backdrop {
-        background: rgba(19, 31, 37, 0.4);
       }
 
       .favorite-dialog[open] ~ .toast {
@@ -1338,37 +1355,6 @@
         color: var(--line-dark);
         text-decoration: underline;
         text-underline-offset: 3px;
-      }
-
-      .share-prompt {
-        display: grid;
-        gap: 8px;
-        margin: 12px 0 0;
-        padding: 16px;
-        border: 2px solid var(--line-border);
-        border-radius: var(--radius);
-        background: var(--line-tint);
-      }
-
-      .share-prompt strong {
-        font-size: 15px;
-      }
-
-      .share-prompt span {
-        color: var(--muted);
-        font-size: 13px;
-        font-weight: 700;
-        line-height: 1.5;
-      }
-
-      .share-prompt-actions {
-        display: grid;
-        grid-template-columns: 1fr auto;
-        gap: 8px;
-      }
-
-      .share-prompt-actions [data-action="copy-invite"] {
-        grid-column: 1 / -1;
       }
 
       .sentence {
@@ -1505,7 +1491,8 @@
             box-shadow 0.08s ease;
         }
 
-        .sheet:not([hidden]) .sheet-panel {
+        .sheet:not([hidden]) .sheet-panel,
+        .invite-dialog[open] {
           animation: sheet-rise 0.24s cubic-bezier(0.16, 1, 0.3, 1);
         }
 
@@ -1682,16 +1669,6 @@
           </button>
         </section>
 
-        <div id="share-prompt" class="share-prompt" hidden>
-          <strong>メンバーに招待を送りましょう</strong>
-          <span>招待リンクを受け取った人は、自分の名前を選ぶだけで清算を確認できます。</span>
-          <div class="share-prompt-actions">
-            <button class="button" type="button" data-action="share-invite">メンバーを招待</button>
-            <button class="button subtle" type="button" data-action="dismiss-share-prompt">あとで</button>
-            <button id="copy-invite-prompt" class="button subtle" type="button" data-action="copy-invite" hidden>招待文をコピー</button>
-          </div>
-        </div>
-
         <div class="actions">
           <button id="open-expense" class="button" type="button">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -1839,6 +1816,24 @@
       </div>
     </div>
 
+    <dialog id="invite-dialog" class="sheet-panel invite-dialog" aria-labelledby="invite-dialog-title" aria-describedby="invite-dialog-description">
+      <form class="sheet-head" method="dialog">
+        <h2 id="invite-dialog-title">メンバーを招待</h2>
+        <button class="icon-button" type="submit" aria-label="閉じる">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </form>
+      <div class="sheet-body">
+        <p id="invite-dialog-description" class="hint">招待リンクを受け取った人は、自分の名前を選んでグループに参加できます。</p>
+        <div id="invite-dialog-error" class="error-text" role="alert"></div>
+        <button id="send-invite-in-line" class="button" type="button" data-action="share-invite" hidden>LINEで送る</button>
+        <button class="button secondary" type="button" data-action="copy-invite">招待文をコピー</button>
+      </div>
+    </dialog>
+
     <dialog id="favorite-dialog" class="sheet-panel favorite-dialog" aria-labelledby="favorite-dialog-title" aria-describedby="favorite-dialog-description favorite-dialog-steps">
       <div class="sheet-head">
         <h2 id="favorite-dialog-title">お気に入りに追加</h2>
@@ -1868,8 +1863,8 @@
     <script type="module">
       import { runStartup, requestStartupFriendship } from "/startup.js?v=2";
 
-      const loadingStartedAt = performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? performance.now();
-      const reopenGuideDurationMs = 5000;
+      const loadingStartedAt = getLoadingStartTime();
+      const reopenGuideDurationMs = 10000;
       const reopenGuideSeenKey = "waritomo:reopen-guide-seen";
       const lineClient = window.liff?.isInClient?.() ? window.liff : null;
 
@@ -1936,7 +1931,6 @@
       let lineContext = null;
       let canSendToCurrentChat = false;
       let newGroupMemberNames = [];
-      let sharePromptGroupId = "";
       const pendingActions = new Set();
       let expenseInterstitialObserver = null;
       let expenseInterstitialFallbackTimer = 0;
@@ -1966,8 +1960,9 @@
         homeAd: document.getElementById("home-ad"),
         detailView: document.getElementById("detail-view"),
         detailTabPanel: document.getElementById("detail-tab-panel"),
-        sharePrompt: document.getElementById("share-prompt"),
-        copyInvitePrompt: document.getElementById("copy-invite-prompt"),
+        inviteDialog: document.getElementById("invite-dialog"),
+        inviteDialogError: document.getElementById("invite-dialog-error"),
+        sendInviteInLine: document.getElementById("send-invite-in-line"),
         groupName: document.getElementById("group-name"),
         groupStatus: document.getElementById("group-status"),
         totalAmount: document.getElementById("total-amount"),
@@ -2426,11 +2421,7 @@
       //
       // `params` is a function because these events carry counts read off the
       // new state; evaluating them at the call site would report the old one.
-      async function applyGroupMutation(group, { prepare, closeSheet, event, params, toast, after } = {}) {
-        // Before applyRemoteGroup, because that is what renders. Setting screen
-        // state after it leaves the change waiting for whatever renders next,
-        // and refreshSettlement's failure path only toasts.
-        prepare?.(group);
+      async function applyGroupMutation(group, { closeSheet, event, params, toast, after } = {}) {
         applyRemoteGroup(group, state.groups, { touch: true, openDetail: true });
         closeSheet?.();
         await refreshSettlement();
@@ -2526,27 +2517,12 @@
         renderGroupPicker();
         renderMembersStrip();
         renderMyBalance();
-        renderSharePrompt();
         renderTabs();
         renderExpensesView();
         renderSettlementView();
         renderBalancesView();
         renderMembersView();
         renderExpenseFormOptions(currentExpenseFormSelection());
-      }
-
-      function renderSharePrompt() {
-        elements.sharePrompt.hidden = !(
-          currentScreen === "detail" &&
-          Boolean(state.activeGroupId) &&
-          sharePromptGroupId === state.activeGroupId
-        );
-        elements.copyInvitePrompt.hidden = elements.sharePrompt.hidden || !canUseInvitePicker();
-      }
-
-      function dismissSharePrompt() {
-        sharePromptGroupId = "";
-        renderSharePrompt();
       }
 
       function renderHomeView() {
@@ -3010,7 +2986,6 @@
 
       function renderMembersView() {
         const completed = isCurrentGroupCompleted();
-        const canShareInLine = canUseInvitePicker();
         const memberNameDraft = document.getElementById("member-name")?.value ?? "";
         const memberNameFocused = document.activeElement?.id === "member-name";
 
@@ -3089,9 +3064,7 @@
               <h2>共有</h2>
             </div>
             <div class="sheet-body">
-              <button class="button secondary" type="button" data-action="share-invite">メンバーを招待</button>
-              ${canShareInLine ? '<button class="button subtle" type="button" data-action="copy-invite">招待文をコピー</button>' : ""}
-              <p class="hint">${canShareInLine ? "LINEで送信先を選ぶか、招待文をコピーしてトークに貼り付けられます。" : "招待文をコピーして、送りたいトークに貼り付けられます。"}</p>
+              <button class="button secondary" type="button" data-action="open-invite" aria-haspopup="dialog">メンバーを招待</button>
             </div>
           </div>
           <div class="section">
@@ -3546,11 +3519,10 @@
           body: JSON.stringify({ name: groupName, members: memberNames, colors }),
         });
         await applyGroupMutation(group, {
-          // From the response, not from state: state has not caught up yet.
-          prepare: (created) => {
-            sharePromptGroupId = created.id;
+          closeSheet: () => {
+            closeGroupSheet();
+            openInviteDialog();
           },
-          closeSheet: closeGroupSheet,
           event: "group_created",
           params: () => ({ member_count: memberNames.length }),
           toast: "グループを保存しました",
@@ -3928,7 +3900,13 @@
         return liffInitialized && Boolean(lineClient?.isApiAvailable?.("shareTargetPicker"));
       }
 
-      async function shareInvite({ copyOnly } = {}) {
+      function openInviteDialog() {
+        elements.inviteDialogError.textContent = "";
+        elements.sendInviteInLine.hidden = !canUseInvitePicker();
+        elements.inviteDialog.showModal();
+      }
+
+      async function shareInvite({ copyOnly }) {
         const link = inviteLink();
         const text = inviteText(link);
 
@@ -3939,15 +3917,15 @@
             { type: "flex", altText: flexAltText(text), contents: buildInviteFlexBubble(link) },
           ]);
           if (!result) return;
+          elements.inviteDialog.close();
           trackEvent("invite_shared", { method: "share_target_picker" });
           showToast("LINEで招待を送りました");
         } else {
-          await copyText(text);
+          await copyText(text, elements.inviteDialog);
+          elements.inviteDialog.close();
           trackEvent("invite_shared", { method: "clipboard" });
           showToast("招待メッセージをコピーしました");
         }
-
-        dismissSharePrompt();
       }
 
       // Returns whether a login was actually started. Inside the LINE client the
@@ -4114,7 +4092,7 @@
         showToast(checked ? "精算済みにしました" : "未精算に戻しました");
       }
 
-      async function copyText(text) {
+      async function copyText(text, container = document.body) {
         if (navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(text);
           return;
@@ -4124,7 +4102,7 @@
         textarea.setAttribute("readonly", "");
         textarea.style.position = "fixed";
         textarea.style.opacity = "0";
-        document.body.appendChild(textarea);
+        container.appendChild(textarea);
         textarea.select();
         document.execCommand("copy");
         textarea.remove();
@@ -4213,12 +4191,37 @@
         }
       }
 
+      function getLoadingStartTime() {
+        const paintedAt = performance.getEntriesByName("first-contentful-paint")[0]?.startTime;
+        const startedAt = performance.now();
+        if (paintedAt !== undefined || !window.PerformanceObserver?.supportedEntryTypes?.includes("paint")) {
+          return Promise.resolve(paintedAt ?? startedAt);
+        }
+
+        // The module may run before the browser has painted the loading screen.
+        return new Promise((resolve) => {
+          const observer = new PerformanceObserver((list) => {
+            const entry = list.getEntriesByName("first-contentful-paint")[0];
+            if (!entry) return;
+            clearTimeout(fallback);
+            observer.disconnect();
+            resolve(entry.startTime);
+          });
+          const fallback = setTimeout(() => {
+            observer.disconnect();
+            resolve(startedAt);
+          }, 2000);
+          observer.observe({ type: "paint", buffered: true });
+        });
+      }
+
       async function holdReopenGuideOnFirstLaunch() {
         if (!lineClient || !liffInitialized || !currentUserAuthenticated || appUnavailable) return;
 
         try {
           if (localStorage.getItem(reopenGuideSeenKey)) return;
-          const remainingMs = reopenGuideDurationMs - (performance.now() - loadingStartedAt);
+          const paintedAt = await loadingStartedAt;
+          const remainingMs = reopenGuideDurationMs - (performance.now() - paintedAt);
           if (remainingMs > 0) {
             await new Promise((resolve) => setTimeout(resolve, remainingMs));
           }
@@ -4438,15 +4441,21 @@
           return;
         }
 
-        const action = event.target.closest("[data-action]")?.dataset.action;
+        const actionButton = event.target.closest("[data-action]");
+        const action = actionButton?.dataset.action;
         if (action === "open-group") openGroupSheet();
         if (action === "edit-group-name") openEditGroupSheet();
         if (action === "link-me") focusMemberLinking();
-        if (action === "dismiss-share-prompt") dismissSharePrompt();
+        if (action === "open-invite") openInviteDialog();
         if (action === "share-invite" || action === "copy-invite") {
           const copyOnly = action === "copy-invite";
-          await runExclusive("share-invite", null, () => shareInvite({ copyOnly })).catch(() => {
-            showToast(copyOnly ? "招待文をコピーできませんでした" : "招待を送れませんでした");
+          await runExclusive("share-invite", actionButton, async () => {
+            elements.inviteDialogError.textContent = "";
+            try {
+              await shareInvite({ copyOnly });
+            } catch {
+              elements.inviteDialogError.textContent = copyOnly ? "招待文をコピーできませんでした" : "招待を送れませんでした";
+            }
           });
         }
         if (action === "join-invite") {
@@ -4488,6 +4497,10 @@
         button.addEventListener("click", (event) => {
           event.target.closest(".sheet").hidden = true;
         });
+      });
+
+      elements.inviteDialog.addEventListener("click", (event) => {
+        if (event.target === elements.inviteDialog) elements.inviteDialog.close();
       });
 
       elements.sheet.addEventListener("click", (event) => {
@@ -4589,7 +4602,7 @@
       });
 
       document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && !elements.favoriteDialog.open) {
+        if (event.key === "Escape" && !elements.favoriteDialog.open && !elements.inviteDialog.open) {
           closeExpenseInterstitialAd();
           closeAllSheets();
           closeAppMenu();
