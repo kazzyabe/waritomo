@@ -358,6 +358,17 @@
         color: var(--danger);
       }
 
+      .tutorial-guide {
+        display: grid;
+        gap: 8px;
+        padding: 12px;
+        border: 2px solid var(--line-border);
+        border-radius: var(--radius-sm);
+        background: #ffffff;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+
       .inline-actions {
         display: flex;
         flex-wrap: wrap;
@@ -1654,6 +1665,8 @@
             </div>
           </div>
 
+          <aside id="detail-tutorial" class="tutorial-guide" aria-label="はじめてのガイド" hidden></aside>
+
           <div>
             <span class="caption">合計</span>
             <div id="total-amount" class="amount-large">¥0</div>
@@ -1693,7 +1706,7 @@
         </nav>
 
         <div id="detail-tab-panel" class="view">
-          <section id="settlement-view"></section>
+          <section id="settlement-view" tabindex="-1"></section>
           <section id="expenses-view"></section>
           <section id="balances-view"></section>
         </div>
@@ -1890,6 +1903,22 @@
       // A slot that empties can be mid-rerender, so wait before believing it.
       const expenseInterstitialEmptyGraceMs = 120;
       const toastDurationMs = 2400;
+      const tutorialStoragePrefix = "waritomo:setup-guide:v1:";
+      const tutorialSteps = {
+        invite: {
+          text: "招待リンクをコピーして、LINEのトークに貼り付けましょう。",
+          action: "tutorial-skip-invite",
+          label: "招待はあとで",
+        },
+        expense: {
+          text: "「支払いを追加」から、立て替えた人・金額・割り勘する人を選びましょう。",
+        },
+        settlement: {
+          text: "最初の支払いを登録できました。誰が誰にいくら払うか確認しましょう。",
+          action: "tutorial-settlement",
+          label: "清算を見る",
+        },
+      };
       // The name inputs cap at this, and the API accepts up to 40. Checking the
       // same number the field enforces keeps the message reachable.
       const groupNameMaxLength = 28;
@@ -1914,8 +1943,11 @@
         analytics: { measurementId: "" },
       };
       let remoteReady = false;
+      let currentUserId = "";
       let currentUserName = "あなた";
       let currentUserAuthenticated = false;
+      let tutorialProgress = null;
+      let startTutorialOnHome = false;
       let settlementRequestId = 0;
       let toastTimer;
       let startupToast = "";
@@ -1969,6 +2001,7 @@
         homeAd: document.getElementById("home-ad"),
         detailView: document.getElementById("detail-view"),
         detailTabPanel: document.getElementById("detail-tab-panel"),
+        detailTutorial: document.getElementById("detail-tutorial"),
         inviteDialog: document.getElementById("invite-dialog"),
         inviteDialogError: document.getElementById("invite-dialog-error"),
         sendInviteInLine: document.getElementById("send-invite-in-line"),
@@ -2201,6 +2234,36 @@
         return appUnavailableReason === "signin"
           ? "LINEログインをやり直すと表示されます。"
           : "クラウド保存に接続できると表示されます。";
+      }
+
+      function readTutorialProgress() {
+        if (!currentUserId) return null;
+        try {
+          const progress = JSON.parse(localStorage.getItem(tutorialStoragePrefix + currentUserId));
+          if (progress?.step === "done" || progress?.step === "dismissed") return { step: progress.step, groupId: "" };
+          if (typeof progress?.groupId === "string" && progress.groupId && Object.hasOwn(tutorialSteps, progress.step)) return progress;
+        } catch {
+          // The guide is optional even when browser storage is unavailable.
+        }
+        return null;
+      }
+
+      function saveTutorialProgress(step, groupId = "") {
+        tutorialProgress = { step, groupId };
+        if (!currentUserId) return;
+        try {
+          localStorage.setItem(tutorialStoragePrefix + currentUserId, JSON.stringify(tutorialProgress));
+        } catch {
+          // Keep the in-memory progress for the current visit.
+        }
+      }
+
+      function showCreateTutorial() {
+        return startTutorialOnHome && !tutorialProgress && !appUnavailable && state.groups.length === 0;
+      }
+
+      function currentTutorialStep() {
+        return tutorialProgress?.groupId === state.activeGroupId ? tutorialProgress.step : "";
       }
 
       function requireDatabaseAvailable() {
@@ -2454,6 +2517,7 @@
         cloudStorageNotice = "";
 
         const groups = data.groups ?? [];
+        if (openJoinedInvite) startTutorialOnHome = !inviteContext && groups.length === 0;
         // Only the authenticated list can tell us whether this user already has access.
         const openingInvite = openJoinedInvite && inviteContext;
         const joinedInvite = openingInvite ? groups.find((group) => group.id === inviteContext.groupId) : null;
@@ -2531,6 +2595,7 @@
         elements.totalAmount.textContent = yen(totalExpenses());
         elements.settlementCount.textContent = `${settlement.items?.length ?? 0}件`;
         elements.openExpense.disabled = completed;
+        renderDetailTutorial();
         renderGroupPicker();
         renderMembersStrip();
         renderMyBalance();
@@ -2558,6 +2623,8 @@
         const totalAmountAcrossGroups = groups.reduce((sum, group) => sum + Number(group.totalAmount || 0), 0);
         const totalExpenseCount = groups.reduce((sum, group) => sum + Number(group.expenseCount || 0), 0);
         const creationDisabled = appUnavailable ? "disabled" : "";
+        const createTutorial = showCreateTutorial();
+        const tutorialGroup = !appUnavailable && groups.find((group) => group.id === tutorialProgress?.groupId && !group.completedAt);
         const rows = groups
           .map(
             (group) => `
@@ -2599,6 +2666,13 @@
               <span class="home-kpi">${yen(totalAmountAcrossGroups)}</span>
             </div>
           </section>
+          ${tutorialGroup ? `
+            <div class="tutorial-guide">
+              <div class="inline-actions">
+                <button class="mini-action" type="button" data-open-group="${escapeHtml(tutorialGroup.id)}">ガイドを続ける</button>
+                <button class="mini-action" type="button" data-action="dismiss-tutorial">ガイドを閉じる</button>
+              </div>
+            </div>` : ""}
           <section class="section">
             <div class="section-head">
               <h2>グループ</h2>
@@ -2610,12 +2684,25 @@
                 `<div class="empty-state">
                   <span class="empty-mark" aria-hidden="true">🧳</span>
                   <strong>グループはまだありません</strong>
-                  <span>${escapeHtml(emptyHomeHint())}</span>
+                  <span>${createTutorial ? "旅行や飲み会の名前と、割り勘する人を登録しましょう。" : escapeHtml(emptyHomeHint())}</span>
                   <button class="button" type="button" data-action="open-group" ${creationDisabled}>グループを作る</button>
+                  ${createTutorial ? '<button class="mini-action" type="button" data-action="dismiss-tutorial">ガイドを閉じる</button>' : ""}
                 </div>`
               }
             </div>
           </section>`;
+      }
+
+      function renderDetailTutorial() {
+        const step = tutorialSteps[currentTutorialStep()];
+        elements.detailTutorial.hidden = currentScreen !== "detail" || appUnavailable || isCurrentGroupCompleted() || !step;
+        if (elements.detailTutorial.hidden) return;
+        elements.detailTutorial.innerHTML = `
+          <p>${step.text}</p>
+          <div class="inline-actions">
+            ${step.action ? `<button class="mini-action" type="button" data-action="${step.action}">${step.label}</button>` : ""}
+            <button class="mini-action" type="button" data-action="dismiss-tutorial">ガイドを閉じる</button>
+          </div>`;
       }
 
       function renderInviteView() {
@@ -2648,6 +2735,7 @@
               <span class="tag">${members.length || "-"}人</span>
             </div>
             <div class="sheet-body">
+              <p class="hint">${availableMembers.length ? "一覧から自分の名前を選んで参加してください。" : "表示名を入力して参加してください。"}</p>
               <div class="claim-grid">
                 ${memberOptions}
                 <label class="claim-card">
@@ -3465,6 +3553,9 @@
           method: "POST",
           body: JSON.stringify(payload),
         });
+        if (tutorialProgress?.groupId === group.id && (tutorialProgress.step === "invite" || tutorialProgress.step === "expense")) {
+          saveTutorialProgress("settlement", group.id);
+        }
         await applyGroupMutation(group, {
           closeSheet: closeExpenseSheet,
           event: "expense_created",
@@ -3541,10 +3632,15 @@
           method: "POST",
           body: JSON.stringify({ name: groupName, members: memberNames, colors }),
         });
+        const startGuide = showCreateTutorial();
+        if (startGuide) {
+          const canCopyInvite = Boolean(group.inviteToken && config.line?.miniAppBaseUrl);
+          saveTutorialProgress(canCopyInvite ? "invite" : "expense", group.id);
+        }
         await applyGroupMutation(group, {
           closeSheet: () => {
             closeGroupSheet();
-            openInviteDialog();
+            if (!startGuide) openInviteDialog();
           },
           event: "group_created",
           params: () => ({ member_count: memberNames.length }),
@@ -4173,6 +4269,7 @@
         initializeAnalytics();
         const session = await refreshSession().catch(() => null);
         currentUserAuthenticated = Boolean(session?.authenticated);
+        currentUserId = session?.user?.id ?? "";
         const storageAvailable = await checkStorageStatus();
         await initializeLiff();
 
@@ -4193,7 +4290,10 @@
           if (profile?.displayName) currentUserName = profile.displayName;
 
           const reauthenticated = await authenticateWithLineOnce().then(
-            () => true,
+            (payload) => {
+              currentUserId = payload.user?.id ?? currentUserId;
+              return true;
+            },
             (error) => {
               console.error("line authentication failed", error);
               return false;
@@ -4211,6 +4311,7 @@
           return;
         }
 
+        tutorialProgress = readTutorialProgress();
         await loadInitialRemoteState();
       }
 
@@ -4297,9 +4398,36 @@
         if (action === "edit-group-name") openEditGroupSheet();
         if (action === "link-me") focusMemberLinking();
         if (action === "open-invite") openInviteDialog();
+        if (action === "dismiss-tutorial") {
+          saveTutorialProgress("dismissed");
+          if (currentScreen === "home") {
+            renderHomeView();
+            elements.homeView.querySelector("[data-action='open-group']")?.focus();
+          } else {
+            renderDetailTutorial();
+            elements.openExpense.focus();
+          }
+        }
+        if (action === "tutorial-skip-invite" && currentTutorialStep() === "invite") {
+          saveTutorialProgress("expense", state.activeGroupId);
+          renderDetailTutorial();
+          elements.openExpense.focus();
+        }
+        if (action === "tutorial-settlement" && currentTutorialStep() === "settlement") {
+          saveTutorialProgress("done");
+          state.activeTab = "detail";
+          render();
+          elements.settlementView.focus({ preventScroll: true });
+          elements.settlementView.scrollIntoView({ block: "start" });
+        }
         if (action === "copy-invite-link") {
           await runExclusive("copy-invite-link", actionButton, async () => {
+            const groupId = state.activeGroupId;
             await copyText(inviteLink());
+            if (tutorialProgress?.groupId === groupId && tutorialProgress.step === "invite") {
+              saveTutorialProgress("expense", groupId);
+              renderDetailTutorial();
+            }
             showToast("招待リンクをコピーしました");
           }).catch(() => showToast("招待リンクをコピーできませんでした"));
         }
