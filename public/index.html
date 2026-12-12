@@ -433,6 +433,11 @@
         white-space: nowrap;
       }
 
+      .group-name-line .mini-action {
+        flex: 0 0 auto;
+        min-height: 44px;
+      }
+
       .group-picker {
         width: min(100%, 230px);
         min-height: 42px;
@@ -1643,6 +1648,7 @@
               <div class="group-name-line">
                 <h2 id="group-name">グループ未作成</h2>
                 <span id="group-status" class="tag complete" hidden>完了</span>
+                <button id="copy-invite-link" class="mini-action" type="button" data-action="copy-invite-link" hidden>招待リンクをコピー</button>
               </div>
               <select id="group-picker" class="group-picker" aria-label="グループ切替" hidden></select>
             </div>
@@ -1968,6 +1974,7 @@
         sendInviteInLine: document.getElementById("send-invite-in-line"),
         groupName: document.getElementById("group-name"),
         groupStatus: document.getElementById("group-status"),
+        copyInviteLink: document.getElementById("copy-invite-link"),
         totalAmount: document.getElementById("total-amount"),
         memberStrip: document.getElementById("member-strip"),
         myBalance: document.getElementById("my-balance"),
@@ -2520,6 +2527,7 @@
         if (currentScreen === "invite") renderInviteView();
         elements.groupName.textContent = state.groupName;
         elements.groupStatus.hidden = !completed;
+        elements.copyInviteLink.hidden = !(state.inviteToken && config.line?.miniAppBaseUrl);
         elements.totalAmount.textContent = yen(totalExpenses());
         elements.settlementCount.textContent = `${settlement.items?.length ?? 0}件`;
         elements.openExpense.disabled = completed;
@@ -4016,9 +4024,12 @@
         textarea.style.position = "fixed";
         textarea.style.opacity = "0";
         container.appendChild(textarea);
-        textarea.select();
-        document.execCommand("copy");
-        textarea.remove();
+        try {
+          textarea.select();
+          if (!document.execCommand("copy")) throw new Error("Clipboard copy failed");
+        } finally {
+          textarea.remove();
+        }
       }
 
       async function runExclusive(key, element, handler) {
@@ -4286,6 +4297,12 @@
         if (action === "edit-group-name") openEditGroupSheet();
         if (action === "link-me") focusMemberLinking();
         if (action === "open-invite") openInviteDialog();
+        if (action === "copy-invite-link") {
+          await runExclusive("copy-invite-link", actionButton, async () => {
+            await copyText(inviteLink());
+            showToast("招待リンクをコピーしました");
+          }).catch(() => showToast("招待リンクをコピーできませんでした"));
+        }
         if (action === "share-invite" || action === "copy-invite") {
           const copyOnly = action === "copy-invite";
           await runExclusive("share-invite", actionButton, async () => {
