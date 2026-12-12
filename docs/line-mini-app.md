@@ -72,11 +72,8 @@ Page URL:     https://app.example.com/groups/abc123/settlement
 Share URL:    https://miniapp.line.me/{liffId}/groups/abc123/settlement
 ```
 
-Share flow:
-
-1. Try `liff.shareTargetPicker()` if available.
-2. Fall back to copying the permanent link.
-3. For direct send from an opened chat, consider `liff.sendMessages()` later.
+- In LINE, group invitations open the [LINE text share screen](https://developers.line.biz/en/docs/messaging-api/using-line-url-scheme/#sending-text-messages) with the invitation and its permanent link. Users can also copy the invitation.
+- Settlement results and payment requests use `liff.shareTargetPicker()` when available and offer clipboard sharing otherwise.
 
 Do not share endpoint URLs like `https://app.example.com/groups/...` in LINE.
 Generate `https://miniapp.line.me/{liffId}/groups/...` instead.

@@ -3809,100 +3809,6 @@
         showToast("請求メッセージをコピーしました");
       }
 
-      function inviteMemberAvatarBox(member) {
-        return {
-          type: "box",
-          layout: "vertical",
-          width: "28px",
-          height: "28px",
-          flex: 0,
-          cornerRadius: "14px",
-          backgroundColor: colors[memberTone(member.id)],
-          justifyContent: "center",
-          alignItems: "center",
-          contents: [
-            {
-              type: "text",
-              text: initials(member.name),
-              color: "#ffffff",
-              size: "xs",
-              weight: "bold",
-              align: "center",
-              gravity: "center",
-            },
-          ],
-        };
-      }
-
-      function buildInviteFlexBubble(link) {
-        const shown = state.members.slice(0, 6);
-        const overflowCount = state.members.length - shown.length;
-        const avatarRow = {
-          type: "box",
-          layout: "horizontal",
-          spacing: "xs",
-          contents: shown.map(inviteMemberAvatarBox),
-        };
-        const bodyContents = [avatarRow];
-        if (overflowCount > 0) {
-          bodyContents.push({
-            type: "text",
-            text: `ほか${overflowCount}人`,
-            size: "xs",
-            color: "#767676",
-            margin: "sm",
-          });
-        }
-        bodyContents.push({
-          type: "text",
-          text: "リンクを開いて、自分の名前を選んでください。",
-          size: "sm",
-          color: "#3c3c3c",
-          wrap: true,
-          margin: "md",
-        });
-
-        return {
-          type: "bubble",
-          header: {
-            type: "box",
-            layout: "vertical",
-            backgroundColor: "#1878b8",
-            paddingAll: "16px",
-            contents: [
-              {
-                type: "text",
-                text: state.groupName || "ワリトモ",
-                color: "#ffffff",
-                weight: "bold",
-                size: "md",
-                wrap: true,
-              },
-            ],
-          },
-          body: {
-            type: "box",
-            layout: "vertical",
-            spacing: "sm",
-            paddingAll: "16px",
-            contents: bodyContents,
-          },
-          footer: {
-            type: "box",
-            layout: "vertical",
-            paddingAll: "12px",
-            contents: [
-              {
-                type: "button",
-                style: "link",
-                height: "sm",
-                action: { type: "uri", label: "参加する", uri: link },
-              },
-            ],
-          },
-        };
-      }
-
       function inviteText(link) {
         return [
           `${state.groupName}の割り勘をワリトモで始めました。`,
@@ -3911,36 +3817,28 @@
         ].join("\n");
       }
 
-      function canUseInvitePicker() {
-        return liffInitialized && Boolean(lineClient?.isApiAvailable?.("shareTargetPicker"));
-      }
-
       function openInviteDialog() {
         elements.inviteDialogError.textContent = "";
-        elements.sendInviteInLine.hidden = !canUseInvitePicker();
+        elements.sendInviteInLine.hidden = !(liffInitialized && typeof lineClient?.openWindow === "function");
         elements.inviteDialog.showModal();
       }
 
       async function shareInvite({ copyOnly }) {
-        const link = inviteLink();
-        const text = inviteText(link);
+        const text = inviteText(inviteLink());
 
-        if (!copyOnly && canUseInvitePicker()) {
-          // altText is the plain-text fallback/notification preview LINE shows;
-          // contents is the actual Flex bubble rendered in the chat.
-          const result = await lineClient.shareTargetPicker([
-            { type: "flex", altText: flexAltText(text), contents: buildInviteFlexBubble(link) },
-          ]);
-          if (!result) return;
+        if (!copyOnly) {
+          const url = `https://line.me/R/share?text=${encodeURIComponent(text)}`;
+          // Open LINE's text share screen through its HTTPS app link.
+          lineClient.openWindow({ url, external: true });
           elements.inviteDialog.close();
-          trackEvent("invite_shared", { method: "share_target_picker" });
-          showToast("LINEで招待を送りました");
-        } else {
-          await copyText(text, elements.inviteDialog);
-          elements.inviteDialog.close();
-          trackEvent("invite_shared", { method: "clipboard" });
-          showToast("招待メッセージをコピーしました");
+          trackEvent("invite_share_opened", { method: "line_share_link" });
+          return;
         }
+
+        await copyText(text, elements.inviteDialog);
+        elements.inviteDialog.close();
+        trackEvent("invite_shared", { method: "clipboard" });
+        showToast("招待メッセージをコピーしました");
       }
 
       // Returns whether a login was actually started. Inside the LINE client the
@@ -4395,7 +4293,7 @@
             try {
               await shareInvite({ copyOnly });
             } catch {
-              elements.inviteDialogError.textContent = copyOnly ? "招待文をコピーできませんでした" : "招待を送れませんでした";
+              elements.inviteDialogError.textContent = copyOnly ? "招待文をコピーできませんでした" : "LINEの送信先選択を開けませんでした";
             }
           });
         }
