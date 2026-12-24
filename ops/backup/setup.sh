@@ -24,6 +24,8 @@ env_vars="BACKUP_BUCKET=$BACKUP_BUCKET"
 case "$BACKUP_SOURCE" in
   cloudsql)
     : "${CLOUD_SQL_CONNECTION_NAME:?Set the source instance connection name}"
+    [[ "$CLOUD_SQL_CONNECTION_NAME" =~ ^[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]+$ ]] || exit 2
+    [[ "${CLOUD_SQL_CONNECTION_NAME%%:*}" == "$PROJECT_ID" ]] || exit 2
     db_flag="--set-cloudsql-instances=$CLOUD_SQL_CONNECTION_NAME"
     env_vars+=",CLOUD_SQL_CONNECTION_NAME=$CLOUD_SQL_CONNECTION_NAME"
     ;;
@@ -49,8 +51,10 @@ if [[ $1 == install ]]; then
 fi
 
 if [[ $BACKUP_SOURCE == cloudsql ]]; then
+  instance="${CLOUD_SQL_CONNECTION_NAME##*:}"
   cloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$worker" \
-    --role=roles/cloudsql.client --condition=None --quiet >/dev/null
+    --role=roles/cloudsql.client --quiet \
+    --condition="title=waritomo-backup-source,expression=resource.name == 'projects/$PROJECT_ID/instances/$instance'" >/dev/null
 fi
 cloud secrets add-iam-policy-binding "$BACKUP_SECRET" --member="serviceAccount:$worker" \
   --role=roles/secretmanager.secretAccessor --condition=None >/dev/null

@@ -73,7 +73,10 @@ async function checkSchema(client) {
     SELECT relname FROM pg_class
     WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r','p','f','m')
     ORDER BY relname COLLATE "C"`);
-  if (JSON.stringify(rows.map(r => r.relname)) !== JSON.stringify(Object.keys(keys).sort())) {
+  // Older installations retained this table after auditing was retired.
+  // Never omit it from the digest, even when there are no events today.
+  const tables = rows.some(r => r.relname === "audit_events") ? { ...keys, audit_events: ["id"] } : keys;
+  if (JSON.stringify(rows.map(r => r.relname)) !== JSON.stringify(Object.keys(tables).sort())) {
     throw new CheckError("Unexpected or missing public tables. Review the migration scope");
   }
   const columns = await client.query(`
@@ -87,7 +90,7 @@ async function checkSchema(client) {
   const constraints = await client.query(`
     SELECT conrelid::regclass::text AS relation, pg_get_constraintdef(oid) AS definition
     FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype <> 'n'`);
-  return JSON.stringify([columns.rows, constraints.rows.map(r => JSON.stringify(r)).sort()]);
+  return { tables, signature: JSON.stringify([columns.rows, constraints.rows.map(r => JSON.stringify(r)).sort()]) };
 }
 
 async function tableDigest(client, table, key) {
@@ -129,9 +132,9 @@ export async function compare(source, marker, destination) {
     if (same.rowCount) throw new CheckError("Source and destination must be different databases");
 
     const [left, right] = await Promise.all([checkSchema(source), checkSchema(target)]);
-    if (left !== right) throw new CheckError("Column definitions or constraints differ");
+    if (left.signature !== right.signature) throw new CheckError("Column definitions or constraints differ");
     const results = [];
-    for (const [name, key] of [...Object.entries(keys), ["settlements", null]]) {
+    for (const [name, key] of [...Object.entries(left.tables), ["settlements", null]]) {
       const read = client => key ? tableDigest(client, name, key) : settlements(client);
       const [a, b] = await Promise.all([read(source), read(target)]);
       const match = a.count === b.count && a.digest === b.digest;

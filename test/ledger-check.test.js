@@ -88,8 +88,18 @@ test("compare snapshots, hidden history and settlements, then restore a real bac
   `);
   await admin.query(`CREATE DATABASE ${b} TEMPLATE ${a}`);
   created.push(b);
+  assert.equal((await check()).length, 8);
+  const legacy = "CREATE TABLE audit_events(id text PRIMARY KEY, payload jsonb NOT NULL)";
+  await write(source, legacy);
+  await assert.rejects(check(), /Column definitions/);
+  await write(target, legacy);
+  const event = "INSERT INTO audit_events VALUES ('legacy', '{}')";
+  await write(source, event);
+  await assert.rejects(check(), /Mismatch in audit_events/);
+  await write(target, event);
   const result = await check();
-  assert.equal(result.length, 8);
+  assert.equal(result.length, 9);
+  assert.equal(result.find(r => r.name === "audit_events").source, 1);
   assert.equal(result[0].source, 502);
   assert.equal(result.at(-1).source, 1);
 
@@ -99,6 +109,8 @@ test("compare snapshots, hidden history and settlements, then restore a real bac
   try {
     await guard.query(freeze);
     await assert.rejects(write(source, "SET lock_timeout='100ms'; UPDATE expenses SET amount=1002"),
+      { code: "55P03" });
+    await assert.rejects(write(source, "SET lock_timeout='100ms'; DELETE FROM audit_events"),
       { code: "55P03" });
     assert.deepEqual(await check(), result);
   } finally {
