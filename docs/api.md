@@ -2,6 +2,11 @@
 
 All endpoints are under `/api`.
 
+When `MAINTENANCE_MODE=true`, only `GET /api/health` is available and returns
+`{"ok":true,"maintenance":true}`. Other API requests return HTTP 503 with
+`error: "maintenance"`, a Japanese message, `Retry-After: 60` and `Cache-Control: no-store`.
+See [database maintenance](database-safety.md) for the cutover procedure.
+
 ## Auth
 
 ### `POST /api/auth/line`

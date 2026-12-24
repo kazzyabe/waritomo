@@ -296,8 +296,8 @@ export async function listGroups(userId) {
   }));
 }
 
-export async function getGroup(groupId, userId) {
-  return fetchGroup(null, groupId, userId);
+export async function getGroup(groupId, userId, client = null) {
+  return fetchGroup(client, groupId, userId);
 }
 
 export async function getInvitePreview(groupId, inviteToken) {

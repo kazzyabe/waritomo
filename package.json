@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "db:migrate": "node src/migrate.js",
+    "db:compare": "node scripts/db-compare.js",
+    "db:backup": "node scripts/db-backup.js",
     "start": "node src/main.js",
     "test": "node --test"
   },

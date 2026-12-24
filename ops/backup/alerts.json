@@ -1,0 +1,18 @@
+{
+  "displayName": "Waritomo daily database backup failed",
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "Backup execution or scheduler error",
+      "conditionMatchedLog": {
+        "filter": "severity>=ERROR AND ((resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"waritomo-backup\") OR (resource.type=\"cloud_scheduler_job\" AND resource.labels.job_id=\"waritomo-backup\"))"
+      }
+    }
+  ],
+  "alertStrategy": {
+    "notificationRateLimit": {
+      "period": "3600s"
+    },
+    "autoClose": "86400s"
+  }
+}

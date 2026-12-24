@@ -7,6 +7,12 @@ const { Pool } = pg;
 
 let pool;
 
+export function maintenanceMode() {
+  const mode = process.env.MAINTENANCE_MODE ?? "false";
+  if (mode !== "true" && mode !== "false") throw new Error("MAINTENANCE_MODE must be true or false");
+  return mode === "true";
+}
+
 export function isDatabaseEnabled() {
   return Boolean(process.env.DATABASE_URL);
 }
@@ -88,6 +94,7 @@ export async function withTransaction(callback) {
 }
 
 export async function migrateDatabase() {
+  if (maintenanceMode()) throw new Error("Cannot migrate the schema during maintenance");
   const schemaPath = join(fileURLToPath(new URL("..", import.meta.url)), "db/schema.sql");
   await query(await readFile(schemaPath, "utf8"));
 }

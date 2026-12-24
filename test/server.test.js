@@ -8,6 +8,7 @@ import { after, before, test } from "node:test";
 delete process.env.DATABASE_URL;
 delete process.env.APP_ENV;
 delete process.env.NODE_ENV;
+delete process.env.MAINTENANCE_MODE;
 
 const { handleRequest, readJson, respondToError, settlementInputFromGroup } = await import("../src/server.js");
 const { StoreError } = await import("../src/group-store.js");
@@ -31,6 +32,41 @@ after(async () => {
 function request(path, options = {}) {
   return fetch(`${origin}${path}`, options);
 }
+
+test("maintenance stops app and API traffic before login, preserves health and public pages", async () => {
+  process.env.MAINTENANCE_MODE = "true";
+  try {
+    assert.deepEqual(await (await request("/api/health")).json(), { ok: true, maintenance: true });
+    for (const path of ["/", "/index.html", "/groups/example/invite?token=private"]) {
+      const response = await request(path);
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(response.headers.get("retry-after"), "60");
+      const html = await response.text();
+      assert.match(html, /メンテナンス中/);
+      assert.doesNotMatch(html, /private|liff\/edge/);
+    }
+    for (const [method, path] of [
+      ["GET", "/api/me"], ["POST", "/api/auth/line"], ["POST", "/api/groups"],
+      ["PATCH", "/api/groups/one"], ["DELETE", "/api/groups/one"], ["POST", "/api/future"],
+    ]) {
+      const response = await request(path, { method });
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get("retry-after"), "60");
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(response.headers.get("set-cookie"), null);
+      assert.equal((await response.json()).error, "maintenance");
+    }
+    assert.equal((await request("/privacy")).status, 200);
+    assert.equal((await request("/waritomo-icon-130.png")).status, 200);
+    const { migrateDatabase } = await import("../src/db.js");
+    await assert.rejects(migrateDatabase(), /maintenance/);
+  } finally {
+    delete process.env.MAINTENANCE_MODE;
+  }
+  assert.equal((await request("/")).status, 200);
+  assert.equal((await request("/api/config")).status, 200);
+});
 
 // fetch controls the Host header itself. Use the HTTP client to exercise the
 // two real Cloud Run hostnames while still connecting to the local server.

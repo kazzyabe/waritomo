@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { pipeline } from "node:stream";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkDatabaseAvailable, isDatabaseEnabled, migrateDatabase } from "./db.js";
+import { checkDatabaseAvailable, isDatabaseEnabled, maintenanceMode, migrateDatabase } from "./db.js";
 import { getDatabaseUserByLineUserId, upsertDatabaseLineUser } from "./db-users.js";
 import { safeDecodeURIComponent } from "./decode.js";
 import {
@@ -360,10 +360,17 @@ export async function readJson(request) {
   return parsed;
 }
 
+const maintenanceHeaders = { "cache-control": "no-store", "retry-after": "60" };
+
 function sendFile(response, filePath, headers) {
-  // writeHead commits the 200. Anything that goes wrong after this point can
+  const inMaintenance = filePath === join(publicDir, "index.html") && maintenanceMode();
+  if (inMaintenance) {
+    filePath = join(rootDir, "src", "maintenance.html");
+    headers = { ...headers, ...maintenanceHeaders };
+  }
+  // writeHead commits the status. Anything that goes wrong after this point can
   // only be a destroyed socket, so the file has to be known-good first.
-  response.writeHead(200, headers);
+  response.writeHead(inMaintenance ? 503 : 200, headers);
   // `pipe` neither forwards read errors (an unhandled one would take the
   // process down) nor destroys the source when the client goes away mid
   // download, which leaks the file descriptor. `pipeline` does both.
@@ -475,7 +482,17 @@ function getStaticFilePath(safePath) {
 
 async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/health") {
-    sendJson(response, 200, { ok: true });
+    const health = maintenanceMode() ? { ok: true, maintenance: true } : { ok: true };
+    sendJsonWithHeaders(response, 200, health, { "cache-control": "no-store" });
+    return;
+  }
+
+  // Even signing in writes a user row. Reject before auth, body parsing and DB access.
+  if (maintenanceMode()) {
+    sendJsonWithHeaders(response, 503, {
+      error: "maintenance",
+      message: "ただいまメンテナンス中です。時間をおいてからもう一度お試しください。",
+    }, maintenanceHeaders);
     return;
   }
 
@@ -780,7 +797,7 @@ export async function startServer() {
   const port = Number(process.env.PORT ?? 8080);
   const host = process.env.HOST ?? "0.0.0.0";
 
-  if (process.env.DB_AUTO_MIGRATE === "true" && isDatabaseEnabled()) {
+  if (!maintenanceMode() && process.env.DB_AUTO_MIGRATE === "true" && isDatabaseEnabled()) {
     try {
       await migrateDatabase();
       console.log("database schema applied");

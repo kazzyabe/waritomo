@@ -45,6 +45,7 @@ Build as a LINE mini app from day one.
 - [IP boundary](docs/ip-boundary.md)
 - [Architecture](docs/architecture.md)
 - [Cloud Run deploy](docs/cloud-run-deploy.md)
+- [メンテナンス、全件照合、自動バックアップ](docs/database-safety.md)
 - [Cheapest GCP operations](docs/cheap-ops.md)
 - [LINE mini app notes](docs/line-mini-app.md)
 - [LINE Developers setup](docs/line-developers-setup.md)
