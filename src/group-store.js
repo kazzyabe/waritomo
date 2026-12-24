@@ -116,30 +116,36 @@ async function run(client, text, params = []) {
   return client ? client.query(text, params) : query(text, params);
 }
 
+const accessibleGroupFrom = `
+  from groups g
+  where g.id = $1
+    and g.archived_at is null
+    and (
+      g.owner_user_id = $2
+      or exists (
+        select 1 from group_members gm
+        where gm.group_id = g.id and gm.line_user_id = $2
+      )
+    )
+`;
+
+function requireGroup(result) {
+  const group = result.rows[0];
+  if (!group) throw new StoreError(404, "group_not_found", "グループが見つかりません");
+  return group;
+}
+
 async function ensureGroupAccess(client, groupId, userId) {
   const result = await run(
     client,
     `
-      select g.*
-      from groups g
-      where g.id = $1
-        and g.archived_at is null
-        and (
-          g.owner_user_id = $2
-          or exists (
-            select 1
-            from group_members gm
-            where gm.group_id = g.id
-              and gm.line_user_id = $2
-          )
-        )
+      select g.owner_user_id,
+        array(select id from group_members where group_id = g.id) as member_ids
+      ${accessibleGroupFrom}
     `,
     [groupId, userId],
   );
-
-  const group = result.rows[0];
-  if (!group) throw new StoreError(404, "group_not_found", "グループが見つかりません");
-  return group;
+  return requireGroup(result);
 }
 
 async function ensureGroupOwner(client, groupId, userId) {
@@ -155,64 +161,60 @@ async function ensureGroupOwner(client, groupId, userId) {
     [groupId, userId],
   );
 
-  const group = result.rows[0];
-  if (!group) throw new StoreError(404, "group_not_found", "グループが見つかりません");
-  return group;
+  return requireGroup(result);
+}
+
+const groupMembersSql = `
+  select json_agg(
+    json_build_object('id', m.id, 'name', m.name, 'color', m.color_code, 'userId', m.line_user_id)
+    order by m.sort_order, m.created_at
+  )
+  from group_members m where m.group_id = g.id
+`;
+
+const confirmationRows = `
+  select from_member_id, to_member_id, amount::text, currency_code, confirmed_at
+  from settlement_confirmations
+  where group_id = $1
+  order by created_at desc
+`;
+
+function toConfirmation(row) {
+  return {
+    fromMemberId: row.from_member_id,
+    toMemberId: row.to_member_id,
+    amount: Number(row.amount),
+    currencyCode: row.currency_code,
+    confirmedAt: row.confirmed_at ? new Date(row.confirmed_at) : null,
+  };
 }
 
 async function fetchGroup(client, groupId, userId) {
-  const group = await ensureGroupAccess(client, groupId, userId);
-  const membersResult = await run(
+  // One snapshot for the ledger and its confirmations. Aggregate each list
+  // separately so joining members and debtors can't multiply expense rows.
+  const result = await run(
     client,
     `
-      select id, name, color_code, line_user_id, sort_order
-      from group_members
-      where group_id = $1
-      order by sort_order asc, created_at asc
+      select g.id, g.name, g.invite_token, g.owner_user_id, g.completed_at, g.updated_at,
+        (${groupMembersSql}) as members,
+        (
+          select json_agg(expense order by expense.created_at desc)
+          from (
+            select e.id, e.title, e.amount, e.payer_member_id, e.split_mode, e.created_at,
+              (
+                select json_agg(json_build_object('id', d.member_id, 'amount', d.amount) order by d.member_id)
+                from expense_debtors d where d.expense_id = e.id
+              ) as debtors
+            from expenses e
+            where e.group_id = g.id and e.deleted_at is null
+          ) expense
+        ) as expenses,
+        (select json_agg(c) from (${confirmationRows}) c) as confirmations
+      ${accessibleGroupFrom}
     `,
-    [group.id],
+    [groupId, userId],
   );
-
-  const expensesResult = await run(
-    client,
-    `
-      select id, title, amount::text, payer_member_id, split_mode, created_at
-      from expenses
-      where group_id = $1
-        and deleted_at is null
-      order by created_at desc
-    `,
-    [group.id],
-  );
-
-  const expenseIds = expensesResult.rows.map((expense) => expense.id);
-  const debtorRows =
-    expenseIds.length === 0
-      ? []
-      : (
-          await run(
-            client,
-            `
-              select expense_id, member_id, amount::text
-              from expense_debtors
-              where expense_id = any($1)
-              order by member_id
-            `,
-            [expenseIds],
-          )
-        ).rows;
-
-  const debtorsByExpense = new Map();
-  const debtorAmountsByExpense = new Map();
-  debtorRows.forEach((row) => {
-    const current = debtorsByExpense.get(row.expense_id) ?? [];
-    current.push(row.member_id);
-    debtorsByExpense.set(row.expense_id, current);
-
-    const amounts = debtorAmountsByExpense.get(row.expense_id) ?? {};
-    amounts[row.member_id] = Number(row.amount);
-    debtorAmountsByExpense.set(row.expense_id, amounts);
-  });
+  const group = requireGroup(result);
 
   return {
     id: group.id,
@@ -221,48 +223,36 @@ async function fetchGroup(client, groupId, userId) {
     completedAt: group.completed_at,
     updatedAt: group.updated_at,
     canManage: group.owner_user_id === userId,
-    members: membersResult.rows.map((member) => ({
+    confirmations: (group.confirmations ?? []).map(toConfirmation),
+    members: (group.members ?? []).map((member) => ({
       id: member.id,
       name: member.name,
-      color: member.color_code,
-      available: !member.line_user_id,
-      linkedToCurrentUser: member.line_user_id === userId,
+      color: member.color,
+      available: !member.userId,
+      linkedToCurrentUser: member.userId === userId,
     })),
-    expenses: expensesResult.rows.map((expense) => ({
-      id: expense.id,
-      title: expense.title,
-      amount: Number(expense.amount),
-      payerMemberId: expense.payer_member_id,
-      debtorMemberIds: debtorsByExpense.get(expense.id) ?? [],
-      splitMode: expense.split_mode,
-      // Only for custom splits. Every equal-split row stores 0, so handing
-      // those out would read as "everyone owes nothing" rather than "this
-      // column does not apply here".
-      debtorAmounts: expense.split_mode === "custom" ? (debtorAmountsByExpense.get(expense.id) ?? {}) : null,
-      createdAt: expense.created_at,
-    })),
+    expenses: (group.expenses ?? []).map((expense) => {
+      // Member order determines who gets the remainder of an equal split.
+      const debtors = expense.debtors ?? [];
+      return {
+        id: expense.id,
+        title: expense.title,
+        amount: expense.amount,
+        payerMemberId: expense.payer_member_id,
+        debtorMemberIds: debtors.map((debtor) => debtor.id),
+        splitMode: expense.split_mode,
+        debtorAmounts: expense.split_mode === "custom"
+          ? Object.fromEntries(debtors.map((debtor) => [debtor.id, debtor.amount]))
+          : null,
+        createdAt: new Date(expense.created_at),
+      };
+    }),
   };
 }
 
 async function fetchSettlementConfirmations(client, groupId) {
-  const result = await run(
-    client,
-    `
-      select from_member_id, to_member_id, amount::text, currency_code, confirmed_at
-      from settlement_confirmations
-      where group_id = $1
-      order by created_at desc
-    `,
-    [groupId],
-  );
-
-  return result.rows.map((row) => ({
-    fromMemberId: row.from_member_id,
-    toMemberId: row.to_member_id,
-    amount: Number(row.amount),
-    currencyCode: row.currency_code,
-    confirmedAt: row.confirmed_at,
-  }));
+  const result = await run(client, confirmationRows, [groupId]);
+  return result.rows.map(toConfirmation);
 }
 
 export async function listGroups(userId) {
@@ -276,23 +266,19 @@ export async function listGroups(userId) {
         g.created_at,
         g.updated_at,
         (select count(*)::int from group_members gm_count where gm_count.group_id = g.id) as member_count,
-        (
-          select count(*)::int
-          from expenses e_count
-          where e_count.group_id = g.id
-            and e_count.deleted_at is null
-        ) as expense_count,
-        (
-          select coalesce(sum(e_total.amount), 0)::text
-          from expenses e_total
-          where e_total.group_id = g.id
-            and e_total.deleted_at is null
-        ) as total_amount
+        totals.expense_count,
+        totals.total_amount
       from groups g
-      left join group_members gm on gm.group_id = g.id
+      cross join lateral (
+        select count(*)::int as expense_count, coalesce(sum(e.amount), 0) as total_amount
+        from expenses e
+        where e.group_id = g.id and e.deleted_at is null
+      ) totals
       where g.archived_at is null
-        and (g.owner_user_id = $1 or gm.line_user_id = $1)
-      group by g.id, g.name, g.owner_user_id, g.completed_at, g.created_at, g.updated_at
+        and (
+          g.owner_user_id = $1
+          or exists (select 1 from group_members gm where gm.group_id = g.id and gm.line_user_id = $1)
+        )
       order by g.updated_at desc, g.created_at desc
     `,
     [userId],
@@ -317,11 +303,11 @@ export async function getGroup(groupId, userId) {
 export async function getInvitePreview(groupId, inviteToken) {
   const result = await query(
     `
-      select id, name
-      from groups
-      where id = $1
-        and invite_token = $2
-        and archived_at is null
+      select g.id, g.name, (${groupMembersSql}) as members
+      from groups g
+      where g.id = $1
+        and g.invite_token = $2
+        and g.archived_at is null
     `,
     [groupId, cleanInviteToken(inviteToken)],
   );
@@ -329,24 +315,14 @@ export async function getInvitePreview(groupId, inviteToken) {
   const group = result.rows[0];
   if (!group) throw new StoreError(404, "invite_not_found", "招待リンクが見つかりません");
 
-  const membersResult = await query(
-    `
-      select id, name, color_code, line_user_id
-      from group_members
-      where group_id = $1
-      order by sort_order asc, created_at asc
-    `,
-    [group.id],
-  );
-
   return {
     id: group.id,
     groupName: group.name,
-    members: membersResult.rows.map((member) => ({
+    members: (group.members ?? []).map((member) => ({
       id: member.id,
       name: member.name,
-      color: member.color_code,
-      available: !member.line_user_id,
+      color: member.color,
+      available: !member.userId,
     })),
   };
 }
@@ -502,22 +478,20 @@ export async function createGroup(user, input) {
     // to their LINE account immediately. Everyone else stays unlinked until
     // they claim themselves through the invite link. The creation form marks
     // the first entry as "you" so this ordering is not a hidden assumption.
-    for (const [index, name] of memberNames.entries()) {
-      await client.query(
-        `
-          insert into group_members (id, group_id, line_user_id, name, color_code, sort_order)
-          values ($1, $2, $3, $4, $5, $6)
-        `,
-        [
-          createId("mem"),
-          groupId,
-          index === 0 ? user.id : null,
-          name,
-          cleanColor(colors[index]),
-          index,
-        ],
-      );
-    }
+    await client.query(
+      `
+        insert into group_members (id, group_id, line_user_id, name, color_code, sort_order)
+        select id, $1, case when position = 1 then $2::text end, name, color, position - 1
+        from unnest($3::text[], $4::text[], $5::text[]) with ordinality as m(id, name, color, position)
+      `,
+      [
+        groupId,
+        user.id,
+        memberNames.map(() => createId("mem")),
+        memberNames,
+        memberNames.map((_, index) => cleanColor(colors[index])),
+      ],
+    );
 
     return fetchGroup(client, groupId, user.id);
   });
@@ -599,20 +573,14 @@ export async function addMember(groupId, userId, input) {
 
 export async function deleteMember(groupId, memberId, userId) {
   return withTransaction(async (client) => {
-    await ensureGroupAccess(client, groupId, userId);
-
-    const countResult = await client.query("select count(*)::int as count from group_members where group_id = $1", [
-      groupId,
-    ]);
-    if (countResult.rows[0].count <= 2) {
+    const group = await ensureGroupAccess(client, groupId, userId);
+    if (group.member_ids.length <= 2) {
       throw new StoreError(400, "too_few_members", "メンバーは2人以上必要です");
     }
 
-    const memberResult = await client.query("select id from group_members where id = $1 and group_id = $2", [
-      memberId,
-      groupId,
-    ]);
-    if (!memberResult.rows[0]) throw new StoreError(404, "member_not_found", "メンバーが見つかりません");
+    if (!group.member_ids.includes(memberId)) {
+      throw new StoreError(404, "member_not_found", "メンバーが見つかりません");
+    }
 
     // Every expense that names this member, as the payer or as one of the
     // people splitting it.
@@ -664,7 +632,7 @@ export async function deleteMember(groupId, memberId, userId) {
   });
 }
 
-async function validateExpenseInput(client, groupId, input) {
+function validateExpenseInput(memberIds, input) {
   const title = cleanName(input.title, "内容");
   const amount = cleanAmount(input.amount);
   const payerMemberId = String(input.payerMemberId ?? "");
@@ -674,8 +642,6 @@ async function validateExpenseInput(client, groupId, input) {
     throw new StoreError(400, "invalid_input", "割り勘する人を選んでください");
   }
 
-  const memberResult = await client.query("select id from group_members where group_id = $1", [groupId]);
-  const memberIds = new Set(memberResult.rows.map((member) => member.id));
   if (!memberIds.has(payerMemberId)) throw new StoreError(400, "invalid_input", "支払った人を選んでください");
   debtorMemberIds.forEach((currentMemberId) => {
     if (!memberIds.has(currentMemberId)) throw new StoreError(400, "invalid_input", "割り勘する人を選んでください");
@@ -711,14 +677,29 @@ async function validateExpenseInput(client, groupId, input) {
   return { title, amount, payerMemberId, debtorMemberIds, splitMode, debtorAmounts };
 }
 
+// All shares refer to the same expense. Pair ids and amounts by position,
+// and invalidate the old settlement in the same round trip.
+async function saveExpenseSplit(client, groupId, expenseId, expense) {
+  const { debtorMemberIds, debtorAmounts } = expense;
+  await client.query(
+    `
+      with shares as (
+        insert into expense_debtors (expense_id, member_id, amount)
+        select $1, member_id, amount from unnest($2::text[], $3::numeric[]) as d(member_id, amount)
+      ), cleared as (
+        delete from settlement_confirmations where group_id = $4
+      )
+      update groups set completed_at = null, updated_at = now() where id = $4
+    `,
+    [expenseId, debtorMemberIds, debtorMemberIds.map((id) => debtorAmounts?.[id] ?? "0"), groupId],
+  );
+}
+
 export async function addExpense(groupId, userId, input) {
   return withTransaction(async (client) => {
-    await ensureGroupAccess(client, groupId, userId);
-    const { title, amount, payerMemberId, debtorMemberIds, splitMode, debtorAmounts } = await validateExpenseInput(
-      client,
-      groupId,
-      input,
-    );
+    const group = await ensureGroupAccess(client, groupId, userId);
+    const expense = validateExpenseInput(new Set(group.member_ids), input);
+    const { title, amount, payerMemberId, splitMode } = expense;
 
     const expenseId = createId("exp");
     await client.query(
@@ -732,28 +713,16 @@ export async function addExpense(groupId, userId, input) {
       [expenseId, groupId, payerMemberId, userId, title, amount, splitMode],
     );
 
-    for (const memberId of debtorMemberIds) {
-      await client.query("insert into expense_debtors (expense_id, member_id, amount) values ($1, $2, $3)", [
-        expenseId,
-        memberId,
-        debtorAmounts?.[memberId] ?? "0",
-      ]);
-    }
-
-    await client.query("delete from settlement_confirmations where group_id = $1", [groupId]);
-    await client.query("update groups set completed_at = null, updated_at = now() where id = $1", [groupId]);
+    await saveExpenseSplit(client, groupId, expenseId, expense);
     return fetchGroup(client, groupId, userId);
   });
 }
 
 export async function updateExpense(groupId, expenseId, userId, input) {
   return withTransaction(async (client) => {
-    await ensureGroupAccess(client, groupId, userId);
-    const { title, amount, payerMemberId, debtorMemberIds, splitMode, debtorAmounts } = await validateExpenseInput(
-      client,
-      groupId,
-      input,
-    );
+    const group = await ensureGroupAccess(client, groupId, userId);
+    const expense = validateExpenseInput(new Set(group.member_ids), input);
+    const { title, amount, payerMemberId, splitMode } = expense;
 
     const result = await client.query(
       `
@@ -775,15 +744,7 @@ export async function updateExpense(groupId, expenseId, userId, input) {
     // Editing back to an equal split rewrites every debtor row at 0, so a
     // stale per-person amount cannot outlive the mode that gave it meaning.
     await client.query("delete from expense_debtors where expense_id = $1", [expenseId]);
-    for (const memberId of debtorMemberIds) {
-      await client.query("insert into expense_debtors (expense_id, member_id, amount) values ($1, $2, $3)", [
-        expenseId,
-        memberId,
-        debtorAmounts?.[memberId] ?? "0",
-      ]);
-    }
-    await client.query("delete from settlement_confirmations where group_id = $1", [groupId]);
-    await client.query("update groups set completed_at = null, updated_at = now() where id = $1", [groupId]);
+    await saveExpenseSplit(client, groupId, expenseId, expense);
     return fetchGroup(client, groupId, userId);
   });
 }
@@ -840,10 +801,8 @@ export async function setSettlementConfirmation(groupId, userId, input) {
   const checked = input.checked !== false;
 
   return withTransaction(async (client) => {
-    await ensureGroupAccess(client, groupId, userId);
-
-    const memberResult = await client.query("select id from group_members where group_id = $1", [groupId]);
-    const memberIds = new Set(memberResult.rows.map((member) => member.id));
+    const group = await ensureGroupAccess(client, groupId, userId);
+    const memberIds = new Set(group.member_ids);
     if (!memberIds.has(fromMemberId) || !memberIds.has(toMemberId) || fromMemberId === toMemberId) {
       throw new StoreError(400, "invalid_input", "清算するメンバーを選んでください");
     }

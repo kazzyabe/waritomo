@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
+import { createSessionCookie, createSessionToken } from "../src/session.js";
 
 // These exercise real SQL, because the two worst bugs in this branch were both
 // invisible without it: a foreign key with no ON DELETE CASCADE, and a delete
@@ -25,6 +27,7 @@ describe("group store against a real database", { skip: databaseUrl ? false : "W
 
   before(async () => {
     process.env.DATABASE_URL = databaseUrl;
+    process.env.SESSION_SECRET = randomUUID();
     store = await import("../src/group-store.js");
     users = await import("../src/db-users.js");
     db = await import("../src/db.js");
@@ -635,6 +638,49 @@ describe("group store against a real database", { skip: databaseUrl ? false : "W
       (error) => error instanceof store.StoreError && error.statusCode === 404,
     );
   });
+
+  test("the group response carries the same settlement as the standalone route, including resets", async (t) => {
+    const { user, group, members } = await freshGroup();
+    const server = createServer(serverModule.handleRequest);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+
+    const url = `http://127.0.0.1:${server.address().port}/api/groups/${group.id}`;
+    const token = createSessionToken({ userId: user.id, lineUserId: user.lineUserId });
+    const cookie = createSessionCookie(token).split(";")[0];
+    async function request(path, method = "GET", body) {
+      const response = await fetch(url + path, {
+        method,
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      assert.ok(response.ok, `${method} ${path} returned ${response.status}`);
+      return response.json();
+    }
+
+    const input = {
+      title: "昼食",
+      payerMemberId: members[0].id,
+      debtorMemberIds: members.map((m) => m.id).reverse(),
+      amount: "3001",
+    };
+    const saved = await request("/expenses", "POST", input);
+    assert.deepEqual(saved.expenses[0].debtorMemberIds, [...input.debtorMemberIds].sort());
+    assert.deepEqual(saved.settlement, await request("/settlement"));
+    assert.equal(saved.settlement.items.length, 2);
+
+    const confirmed = await request("/settlement/confirmations", "POST", saved.settlement.items[0]);
+    const loaded = await request("");
+    assert.equal(loaded.settlement.confirmations.length, 1);
+    assert.deepEqual(loaded.settlement.confirmations, confirmed.confirmations);
+    assert.deepEqual(loaded.settlement, await request("/settlement"));
+
+    const updated = await request(`/expenses/${saved.expenses[0].id}`, "PATCH", { ...input, amount: "6000" });
+    assert.deepEqual(updated.settlement.confirmations, []);
+    assert.equal(updated.settlement.balances[members[0].id], "4000");
+    assert.deepEqual(updated.settlement, await request("/settlement"));
+  });
+
   test("a custom split stores what each person owes and settles on those amounts", async () => {
     // The calculation has understood custom splits all along; nothing could
     // write one. Equal-split rows all store 0 in expense_debtors.amount, so

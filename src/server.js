@@ -18,7 +18,6 @@ import {
   getInvitePreview,
   getGroup,
   joinGroupByInvite,
-  listSettlementConfirmations,
   listGroups,
   setSettlementConfirmation,
   unlinkMember,
@@ -205,13 +204,35 @@ function previewSettlement(body) {
 // the group's main screen until someone looked.
 function settlementForGroup(group) {
   try {
-    return calculateSettlement(settlementInputFromGroup(group));
+    return {
+      ...calculateSettlement(settlementInputFromGroup(group)),
+      confirmations: group.confirmations,
+    };
   } catch (error) {
     if (!(error instanceof SettlementInputError)) throw error;
 
     console.error("settlement input rejected for group", group.id, error.message);
     throw new StoreError(500, "settlement_unavailable", "清算を計算できませんでした");
   }
+}
+
+function sendGroup(response, statusCode, group) {
+  if (group.unlinked) {
+    sendJson(response, statusCode, group);
+    return;
+  }
+
+  // A write has already committed. A broken historical split must not turn
+  // that success into an error that invites the user to submit it again.
+  const { confirmations, ...ledger } = group;
+  try {
+    ledger.settlement = settlementForGroup(group);
+  } catch (error) {
+    if (error.code !== "settlement_unavailable") {
+      console.error("could not calculate settlement", group.id, error);
+    }
+  }
+  sendJson(response, statusCode, ledger);
 }
 
 // Only origin-form targets ("/path?query") mean anything to us. Authority-form
@@ -558,7 +579,7 @@ async function handleApi(request, response, url) {
 
   if (url.pathname === "/api/groups" && request.method === "POST") {
     const user = await requireDatabaseUser(request);
-    sendJson(response, 201, await createGroup(user, await readJson(request)));
+    sendGroup(response, 201, await createGroup(user, await readJson(request)));
     return;
   }
 
@@ -578,7 +599,7 @@ async function handleApi(request, response, url) {
 
     if (parts.length === 4 && parts[3] === "join" && request.method === "POST") {
       const user = await requireDatabaseUser(request);
-      sendJson(response, 200, await joinGroupByInvite(groupId, user, await readJson(request)));
+      sendGroup(response, 200, await joinGroupByInvite(groupId, user, await readJson(request)));
       return;
     }
   }
@@ -588,12 +609,12 @@ async function handleApi(request, response, url) {
     const groupId = parts[2];
 
     if (parts.length === 3 && request.method === "GET") {
-      sendJson(response, 200, await getGroup(groupId, user.id));
+      sendGroup(response, 200, await getGroup(groupId, user.id));
       return;
     }
 
     if (parts.length === 3 && request.method === "PATCH") {
-      sendJson(response, 200, await updateGroup(groupId, user.id, await readJson(request)));
+      sendGroup(response, 200, await updateGroup(groupId, user.id, await readJson(request)));
       return;
     }
 
@@ -604,10 +625,7 @@ async function handleApi(request, response, url) {
 
     if (parts.length === 4 && parts[3] === "settlement" && request.method === "GET") {
       const group = await getGroup(groupId, user.id);
-      sendJson(response, 200, {
-        ...settlementForGroup(group),
-        confirmations: await listSettlementConfirmations(groupId, user.id),
-      });
+      sendJson(response, 200, settlementForGroup(group));
       return;
     }
 
@@ -619,37 +637,37 @@ async function handleApi(request, response, url) {
     }
 
     if (parts.length === 4 && parts[3] === "members" && request.method === "POST") {
-      sendJson(response, 201, await addMember(groupId, user.id, await readJson(request)));
+      sendGroup(response, 201, await addMember(groupId, user.id, await readJson(request)));
       return;
     }
 
     if (parts.length === 5 && parts[3] === "members" && request.method === "DELETE") {
-      sendJson(response, 200, await deleteMember(groupId, parts[4], user.id));
+      sendGroup(response, 200, await deleteMember(groupId, parts[4], user.id));
       return;
     }
 
     if (parts.length === 6 && parts[3] === "members" && parts[5] === "claim" && request.method === "POST") {
-      sendJson(response, 200, await claimMember(groupId, parts[4], user.id));
+      sendGroup(response, 200, await claimMember(groupId, parts[4], user.id));
       return;
     }
 
     if (parts.length === 6 && parts[3] === "members" && parts[5] === "claim" && request.method === "DELETE") {
-      sendJson(response, 200, await unlinkMember(groupId, parts[4], user.id));
+      sendGroup(response, 200, await unlinkMember(groupId, parts[4], user.id));
       return;
     }
 
     if (parts.length === 4 && parts[3] === "expenses" && request.method === "POST") {
-      sendJson(response, 201, await addExpense(groupId, user.id, await readJson(request)));
+      sendGroup(response, 201, await addExpense(groupId, user.id, await readJson(request)));
       return;
     }
 
     if (parts.length === 5 && parts[3] === "expenses" && request.method === "PATCH") {
-      sendJson(response, 200, await updateExpense(groupId, parts[4], user.id, await readJson(request)));
+      sendGroup(response, 200, await updateExpense(groupId, parts[4], user.id, await readJson(request)));
       return;
     }
 
     if (parts.length === 5 && parts[3] === "expenses" && request.method === "DELETE") {
-      sendJson(response, 200, await deleteExpense(groupId, parts[4], user.id));
+      sendGroup(response, 200, await deleteExpense(groupId, parts[4], user.id));
       return;
     }
   }

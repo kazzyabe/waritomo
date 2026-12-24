@@ -1936,7 +1936,7 @@
       };
 
       let state = structuredClone(initialState);
-      let settlement = { balances: {}, items: [], baseCurrencyCode: "JPY", confirmations: [] };
+      let settlement = emptySettlement();
       let config = {
         line: { liffId: "", miniAppBaseUrl: "" },
         storage: { mode: "database" },
@@ -2428,6 +2428,8 @@
           render();
           return false;
         }
+        // An authenticated /api/me response already required a successful DB read.
+        if (currentUserAuthenticated) return true;
         const status = await apiJson("/api/storage/status").catch(() => ({ available: false }));
         if (status.available) {
           appUnavailable = false;
@@ -2485,24 +2487,34 @@
         return sortGroupSummaries([summary, ...rest]);
       }
 
-      function applyRemoteGroup(group, groupSummaries = state.groups, options = {}) {
+      async function applyRemoteGroup(group, groupSummaries = state.groups, options = {}) {
         state = normalizeRemoteGroup(group, groupSummaries, options);
         if (options.openDetail ?? currentScreen === "detail") currentScreen = "detail";
+        const requestId = ++settlementRequestId;
+        settlement = group.settlement ?? emptySettlement();
         render();
+
+        // During a rolling deployment an older server may still return just the ledger.
+        if (group.settlement || state.members.length < 2) return;
+        try {
+          const data = await apiJson(`/api/groups/${encodeURIComponent(group.id)}/settlement`);
+          if (requestId !== settlementRequestId) return;
+          settlement = data;
+          render();
+        } catch {
+          if (requestId === settlementRequestId) showToast("清算を更新できませんでした");
+        }
       }
 
       // What every successful write does with the group the API hands back:
-      // show it, close whatever sheet asked for it, recompute the settlement,
-      // then record and announce it. The order is the point — the toast must
-      // not land before the screen behind it has caught up — so it lives here
-      // rather than being retyped at each call site.
+      // show the group and its settlement before closing the sheet and
+      // announcing the successful write.
       //
       // `params` is a function because these events carry counts read off the
       // new state; evaluating them at the call site would report the old one.
       async function applyGroupMutation(group, { closeSheet, event, params, toast, after } = {}) {
-        applyRemoteGroup(group, state.groups, { touch: true, openDetail: true });
+        await applyRemoteGroup(group, state.groups, { touch: true, openDetail: true });
         closeSheet?.();
-        await refreshSettlement();
         trackEvent(event, params?.() ?? {});
         showToast(toast);
         after?.();
@@ -2523,7 +2535,7 @@
         const joinedInvite = openingInvite ? groups.find((group) => group.id === inviteContext.groupId) : null;
         if (!groups.length || (openingInvite && !joinedInvite)) {
           state = emptyRemoteState(groups);
-          settlement = { balances: {}, items: [], baseCurrencyCode: "JPY", confirmations: [] };
+          settlement = emptySettlement();
           render();
           showToast("クラウド保存に接続しました");
           return true;
@@ -2534,8 +2546,7 @@
           ?? groups[0];
         const group = await apiJson(`/api/groups/${encodeURIComponent(selectedGroup.id)}`);
         if (joinedInvite) clearInviteRoute();
-        applyRemoteGroup(group, groups, { openDetail: Boolean(joinedInvite) });
-        await refreshSettlement();
+        await applyRemoteGroup(group, groups, { openDetail: Boolean(joinedInvite) });
         showToast("クラウド保存に接続しました");
         return true;
       }
@@ -2557,26 +2568,8 @@
         return state.expenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
       }
 
-      async function refreshSettlement() {
-        if (state.members.length < 2) {
-          settlement = { balances: {}, items: [], baseCurrencyCode: "JPY", confirmations: [] };
-          render();
-          return;
-        }
-
-        const requestId = ++settlementRequestId;
-        try {
-          const data = await apiJson(`/api/groups/${encodeURIComponent(state.activeGroupId)}/settlement`);
-          if (requestId === settlementRequestId) {
-            settlement = {
-              ...data,
-              confirmations: data.confirmations ?? [],
-            };
-            render();
-          }
-        } catch {
-          if (requestId === settlementRequestId) showToast("清算を更新できませんでした");
-        }
+      function emptySettlement() {
+        return { balances: {}, items: [], baseCurrencyCode: "JPY", confirmations: [] };
       }
 
       function render() {
@@ -3601,8 +3594,7 @@
         }
 
         const group = await apiJson(`/api/groups/${encodeURIComponent(groupId)}`);
-        applyRemoteGroup(group, state.groups, { openDetail });
-        await refreshSettlement();
+        await applyRemoteGroup(group, state.groups, { openDetail });
         trackEvent("group_opened", {
           member_count: state.members.length,
           expense_count: state.expenses.length,
@@ -3710,7 +3702,7 @@
           `/api/groups/${encodeURIComponent(state.activeGroupId)}/members/${encodeURIComponent(id)}/claim`,
           { method: "POST" },
         );
-        applyRemoteGroup(group, state.groups, { touch: true, openDetail: true });
+        await applyRemoteGroup(group, state.groups, { touch: true, openDetail: true });
         showToast("自分のメンバーにしました");
       }
 
@@ -3747,7 +3739,7 @@
           showToast("メンバー紐づけを解除しました");
           return;
         }
-        applyRemoteGroup(result, state.groups, { touch: true, openDetail: true });
+        await applyRemoteGroup(result, state.groups, { touch: true, openDetail: true });
         showToast("メンバー紐づけを解除しました");
       }
 
@@ -4006,8 +3998,7 @@
           body: JSON.stringify(payload),
         });
         clearInviteRoute();
-        applyRemoteGroup(group, state.groups, { touch: true, openDetail: true });
-        await refreshSettlement();
+        await applyRemoteGroup(group, state.groups, { touch: true, openDetail: true });
         trackEvent("invite_joined", { member_count: state.members.length });
         showToast("グループに参加しました");
       }
@@ -4069,6 +4060,8 @@
         // whose every button 404s.
         currentScreen = "home";
         state = emptyRemoteState((state.groups ?? []).filter((group) => group.id !== deletedId));
+        settlementRequestId++;
+        settlement = emptySettlement();
         render();
 
         const data = await apiJson("/api/groups").catch((error) => {
@@ -4078,10 +4071,9 @@
         if (data?.groups?.length) {
           state = { ...state, groups: data.groups };
           const group = await apiJson(`/api/groups/${encodeURIComponent(data.groups[0].id)}`).catch(() => null);
-          if (group) applyRemoteGroup(group, data.groups, { openDetail: false });
+          if (group) await applyRemoteGroup(group, data.groups, { openDetail: false });
           else render();
         }
-        await refreshSettlement();
         trackEvent("group_deleted");
         // The delete landed either way; the list behind it might not have. Say
         // so rather than presenting stale counts as current.
@@ -4094,6 +4086,7 @@
         if (!item) return;
         const checked = !confirmationKeys().has(key);
 
+        const requestId = ++settlementRequestId;
         const data = await apiJson(`/api/groups/${encodeURIComponent(state.activeGroupId)}/settlement/confirmations`, {
           method: "POST",
           body: JSON.stringify({
@@ -4103,6 +4096,7 @@
             checked,
           }),
         });
+        if (requestId !== settlementRequestId) return;
         settlement = { ...settlement, confirmations: data.confirmations ?? [] };
         render();
         trackEvent(checked ? "settlement_confirmed" : "settlement_unconfirmed");
@@ -4265,13 +4259,15 @@
       }
 
       async function initializeMiniApp() {
-        config = await fetch("/api/config").then((response) => response.json());
+        const [appConfig, session] = await Promise.all([
+          fetch("/api/config").then((response) => response.json()),
+          refreshSession().catch(() => null),
+        ]);
+        config = appConfig;
         initializeAnalytics();
-        const session = await refreshSession().catch(() => null);
         currentUserAuthenticated = Boolean(session?.authenticated);
         currentUserId = session?.user?.id ?? "";
-        const storageAvailable = await checkStorageStatus();
-        await initializeLiff();
+        const [storageAvailable] = await Promise.all([checkStorageStatus(), initializeLiff()]);
 
         // LIFF restores the invite path and query during initialization.
         if (liffInitialized) {
@@ -4594,7 +4590,6 @@
       });
 
       render();
-      refreshSettlement();
       void runStartup({
         app: document.getElementById("app-shell"),
         loadingScreen: elements.loadingScreen,
