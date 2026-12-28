@@ -20,10 +20,21 @@ async function exportDump(source, client, file) {
     PGSSLMODE: source.ssl ? "verify-full" : "disable",
     PGSSLROOTCERT: process.env.PGSSLROOTCERT || "/etc/ssl/certs/ca-certificates.crt",
   };
-  await run("pg_dump", [
-    "--format=custom", "--schema=public", "--no-owner", "--no-privileges", "--no-password",
-    "--lock-wait-timeout=30s", "--snapshot", rows[0].snapshot, "--file", file,
-  ], { env });
+  try {
+    await run("pg_dump", [
+      "--format=custom", "--schema=public", "--no-owner", "--no-privileges", "--no-password",
+      "--lock-wait-timeout=30s", "--snapshot", rows[0].snapshot, "--file", file,
+    ], { env });
+  } catch (error) {
+    // Report only fixed categories. pg_dump can include connection details and SQL.
+    const detail = String(error.stderr ?? "");
+    if (/certificate|SSL error/i.test(detail)) throw new CheckError("pg_dump TLS verification failed");
+    if (/version mismatch/i.test(detail)) throw new CheckError("pg_dump server version mismatch");
+    if (/permission denied/i.test(detail)) throw new CheckError("pg_dump permission denied");
+    if (/snapshot/i.test(detail)) throw new CheckError("pg_dump could not use the snapshot");
+    if (/timeout expired|could not connect/i.test(detail)) throw new CheckError("pg_dump connection failed");
+    throw error;
+  }
 }
 
 async function verifyDump(client, marker, file, dir) {

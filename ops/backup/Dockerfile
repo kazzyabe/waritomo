@@ -4,6 +4,10 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 
 FROM postgres:16-bookworm
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates \
+  && rm -rf /var/lib/apt/lists/* \
+  && test -s /etc/ssl/certs/ca-certificates.crt
 WORKDIR /app
 COPY --from=deps /usr/local/bin/node /usr/local/bin/node
 COPY --from=deps /app/ /app/
