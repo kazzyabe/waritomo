@@ -36,6 +36,19 @@ import { SettlementInputError, calculateSettlement } from "./settlement.js";
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url));
 const publicDir = join(rootDir, "public");
+const receiptAssetPath = "/receipt-ocr-assets/v1/";
+const receiptAssets = new Map([
+  ["tesseract.esm.min.js", "tesseract.js/dist/tesseract.esm.min.js"],
+  ["worker.min.js", "tesseract.js/dist/worker.min.js"],
+  ["tesseract-core-lstm.wasm.js", "tesseract.js-core/tesseract-core-lstm.wasm.js"],
+  ["tesseract-core-simd-lstm.wasm.js", "tesseract.js-core/tesseract-core-simd-lstm.wasm.js"],
+  ["tesseract-core-relaxedsimd-lstm.wasm.js", "tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js"],
+  ["jpn.traineddata.gz", "@tesseract.js-data/jpn/4.0.0_best_int/jpn.traineddata.gz"],
+  ["tesseract-license.txt", "tesseract.js/LICENSE.md"],
+  ["tesseract.min.js.LICENSE.txt", "tesseract.js/dist/tesseract.min.js.LICENSE.txt"],
+  ["worker.min.js.LICENSE.txt", "tesseract.js/dist/worker.min.js.LICENSE.txt"],
+  ["core-license.txt", "tesseract.js-core/LICENSE"],
+]);
 
 // Search Console, sitemap.xml and the HTML canonical links use this origin.
 // PUBLIC_BASE_URL is the LIFF endpoint and can use Cloud Run's other hostname.
@@ -466,6 +479,10 @@ function serveStatic(response, url) {
 }
 
 function getStaticFilePath(safePath) {
+  if (safePath.startsWith(receiptAssetPath)) {
+    const asset = receiptAssets.get(safePath.slice(receiptAssetPath.length));
+    if (asset) return join(rootDir, "node_modules", asset);
+  }
   const filePath = join(publicDir, safePath);
   if (extname(filePath)) return filePath;
 

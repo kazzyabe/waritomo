@@ -1739,6 +1739,11 @@
             </div>
             <span id="expense-amount-help" class="field-help">金額は数字だけで入力してください。カンマ・円マークは不要です。</span>
           </div>
+          <div id="expense-receipt">
+            <button id="expense-receipt-button" class="button secondary" type="button">レシートから金額を入力</button>
+            <input id="expense-receipt-file" type="file" accept="image/*" hidden />
+            <p id="expense-receipt-status" class="field-help" role="status" hidden></p>
+          </div>
           <div class="split-field">
             <div class="split-block">
               <div class="caption">分け方</div>
@@ -1952,6 +1957,7 @@
       let toastTimer;
       let startupToast = "";
       let editingExpenseId = "";
+      let receiptScan;
       // Set only while the confirm sheet is open; calling it settles that sheet.
       let pendingConfirmation = null;
       // "balance" or "spend". Which half of the members section is showing; not
@@ -2040,6 +2046,10 @@
         expenseSubmit: document.getElementById("expense-submit"),
         title: document.getElementById("expense-title"),
         amount: document.getElementById("expense-amount"),
+        receipt: document.getElementById("expense-receipt"),
+        receiptButton: document.getElementById("expense-receipt-button"),
+        receiptFile: document.getElementById("expense-receipt-file"),
+        receiptStatus: document.getElementById("expense-receipt-status"),
         payer: document.getElementById("expense-payer"),
         debtorOptions: document.getElementById("debtor-options"),
         splitModeOptions: document.getElementById("split-mode-options"),
@@ -3354,8 +3364,10 @@
           showToast("メンバーを2人以上にしてください");
           return;
         }
+        resetReceiptScan();
         editingExpenseId = expenseId;
         const expense = expenseId ? state.expenses.find((item) => item.id === expenseId) : null;
+        elements.receipt.hidden = Boolean(expense);
         elements.formError.textContent = "";
         elements.expenseSheetTitle.textContent = expense ? "支払いを編集" : "支払いを追加";
         elements.expenseSubmit.textContent = expense ? "保存する" : "追加する";
@@ -3446,8 +3458,55 @@
       }
 
       function closeExpenseSheet() {
+        resetReceiptScan();
         elements.sheet.hidden = true;
         editingExpenseId = "";
+      }
+
+      function setReceiptStatus(message) {
+        elements.receiptStatus.textContent = message;
+        elements.receiptStatus.hidden = !message;
+      }
+
+      function resetReceiptScan() {
+        receiptScan?.abort();
+        receiptScan = undefined;
+        elements.receiptFile.value = "";
+        elements.receiptButton.disabled = false;
+        setReceiptStatus("");
+      }
+
+      async function fillAmountFromReceipt(file) {
+        const controller = new AbortController();
+        const groupId = state.activeGroupId;
+        const previousAmount = elements.amount.value;
+        receiptScan = controller;
+        elements.receiptButton.disabled = true;
+        setReceiptStatus("レシートを読み取っています…");
+        try {
+          const { scanReceipt } = await import("/receipt-ocr.js?v=2");
+          controller.signal.throwIfAborted();
+          const amount = await scanReceipt(file, controller.signal);
+          if (controller.signal.aborted || elements.sheet.hidden || state.activeGroupId !== groupId) return;
+          if (amount === null) {
+            setReceiptStatus("合計金額を読み取れませんでした。レシート1枚を中央に写し直すか、金額を入力してください。");
+          } else if (elements.amount.value !== previousAmount) {
+            setReceiptStatus(`読み取った金額は ${amount.toLocaleString("ja-JP")}円です。`);
+          } else {
+            elements.amount.value = String(amount);
+            updateSplitRemainder();
+            setReceiptStatus("読み取った金額を確認してください。");
+          }
+        } catch {
+          if (!controller.signal.aborted) {
+            setReceiptStatus("読み取りを完了できませんでした。別の写真を選ぶか、金額を入力してください。");
+          }
+        } finally {
+          if (receiptScan === controller) {
+            receiptScan = undefined;
+            elements.receiptButton.disabled = false;
+          }
+        }
       }
 
       function closeGroupSheet() {
@@ -4475,7 +4534,9 @@
 
       document.querySelectorAll("[data-close-sheet]").forEach((button) => {
         button.addEventListener("click", (event) => {
-          event.target.closest(".sheet").hidden = true;
+          const sheet = event.target.closest(".sheet");
+          if (sheet === elements.sheet) closeExpenseSheet();
+          else sheet.hidden = true;
         });
       });
 
@@ -4485,6 +4546,13 @@
 
       elements.sheet.addEventListener("click", (event) => {
         if (event.target === elements.sheet) closeExpenseSheet();
+      });
+
+      elements.receiptButton.addEventListener("click", () => elements.receiptFile.click());
+      elements.receiptFile.addEventListener("change", () => {
+        const file = elements.receiptFile.files[0];
+        elements.receiptFile.value = "";
+        if (file && !receiptScan && !elements.sheet.hidden) fillAmountFromReceipt(file);
       });
 
       elements.form.addEventListener("change", (event) => {
